@@ -15,6 +15,12 @@
 
 const UI_KEY = "__CIV_AUTOLOADER_UI__";
 
+// The one family the console actually ships. Consolas, Liberation Mono,
+// ui-monospace and -apple-system are all absent there, so they only ever fell
+// back to the WebKit default; one name keeps it predictable and saves the
+// fallback walk.
+const UI_FONT = '"nintendo_udsg-r_std", "nintendo_udsg-db_std", sans-serif';
+
 // Kept in sync with packages/firmware/esp32/ui/index.html.
 const COLORS = {
     bg: "#09090b",
@@ -106,8 +112,9 @@ export function installAutoloaderUI() {
         background: "radial-gradient(760px 360px at 50% -8%, " +
             "rgba(225,29,72,.18), transparent 70%), " + COLORS.bg,
         color: COLORS.txt, boxSizing: "border-box", padding: "16px",
-        font: '15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", ' +
-            "Roboto, sans-serif"
+        // The console ships a single font family (see Font.Nin_Ounce_NVN2 in
+        // the system romfs); there is no Consolas or Liberation Mono.
+        font: "15px/1.5 " + UI_FONT
     });
 
     const wrap = el(document, "div", {
@@ -125,8 +132,7 @@ export function installAutoloaderUI() {
     const term = el(document, "div", {
         flex: "1", minHeight: "0", overflowY: "auto",
         padding: "18px 20px", background: "rgba(0,0,0,.72)",
-        font: "14px/1.68 ui-monospace, SFMono-Regular, Menlo, Consolas, " +
-            "monospace"
+        font: "14px/1.68 " + UI_FONT
     });
 
     const prog = el(document, "section", {
@@ -140,7 +146,7 @@ export function installAutoloaderUI() {
     });
     const label = el(document, "strong", null, "Autoloader");
     const pct = el(document, "span", {
-        font: "13px/1 ui-monospace, monospace", color: COLORS.muted
+        font: "13px/1 " + UI_FONT, color: COLORS.muted
     }, "0%");
     top.append(label, pct);
     const track = el(document, "div", {
