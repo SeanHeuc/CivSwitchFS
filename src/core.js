@@ -58,7 +58,7 @@ import {
     emitVerboseStage
 } from "./core/log-stage.mjs";
 import {clearVisualLog, installVisualLogPatch} from "./core/visuals.mjs";
-import {installAutoloaderUI} from "./core/ui.mjs";
+
 
 const {
     allocPage,
@@ -90,19 +90,20 @@ const NOT_FOUND = 0x202;
 // ---------------------------------------------------------------------------
 
 export async function run() {
-    // Our own surface replaces CivSwitchFS's log panel: it renders the two
-    // stages a user watches and hides the rest. If it cannot install (no
-    // document), fall back to the upstream panel verbatim.
-    const ui = installAutoloaderUI();
+    // The UI is a sibling module in this same scope (see tools/bundle.mjs and
+    // make_payload.py): it takes over the surface and consumes the marked
+    // log lines. Without a document it is inactive and the payload's own
+    // logger stays as-is.
+    const ui = typeof installAutoloaderUI === "function"
+        ? installAutoloaderUI() : null;
     if (!ui) installVisualLogPatch();
     const previousVerboseLogging = setVerboseLogging(VERBOSE_LOGGING);
-    // Every line the payload emits goes through this policy. Our UI decides
-    // what is worth showing; without it, keep the upstream stage filter.
+    // Every line goes through this policy. Marked lines carry their level and
+    // are handed to the UI verbatim; unmarked lines are developer detail and
+    // are dropped before they can reach the screen.
     const previousLogPolicy = setLogPolicy(ui
         ? (message => {
-            if (ui.handle(message)) return null;   // consumed
-            if (message && message.startsWith("\u0001stage:"))
-                return message.slice("\u0001stage:".length);
+            if (ui.handle(message)) return null;
             return null;
         })
         : stageOnlyLog);
