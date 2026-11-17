@@ -3,6 +3,22 @@
 window.__cfsCreateInstaller = function (options) {
     var codec = window.__cfsSaveCodec;
     var sourcePath = 'save:/saves/Single/XSTRIG.Civ7Save';
+    // The installer only replaces an existing save, so it assumes the game has
+    // already created save:/saves/Single. A console that never saved a game has
+    // no such tree and the create fails with 0x202 (PathNotFound). Create the
+    // missing parents first. exists() is checked here rather than relying on
+    // mkdir's own probe: with the directory already present its post-check
+    // reads the result word and would reject a valid tree.
+    function ensureParentDirectories(fs, path) {
+        var parts = path.split('/');
+        var current = '';
+        for (var index = 0; index < parts.length - 1; index++) {
+            if (!parts[index]) continue;         // empty part after save:
+            current += (current ? '/' : '') + parts[index];
+            var name = current + '/';
+            if (!fs.exists(name)) fs.mkdir(name);
+        }
+    }
     var PROFILE = 'civ7-sdk-19f22ec5';
     // Pristine template distributed with this persistence payload.
     var TEMPLATE_BYTES = 1159730;
@@ -198,6 +214,7 @@ window.__cfsCreateInstaller = function (options) {
                     );
                     var report = { bytes: candidate.length };
                     if (!publish) return report;
+                    ensureParentDirectories(fs, sourcePath);
                     if (fs.exists(sourcePath)) fs.delete(sourcePath);
                     await fs.writeNew(sourcePath, candidate);
                     fs.commit();

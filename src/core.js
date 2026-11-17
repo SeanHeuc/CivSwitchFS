@@ -38,6 +38,7 @@ import {
 } from "./core/steps/cleanup.mjs";
 import {createFspIdentityHelpers} from "./core/helpers/index.mjs";
 import {runPromotionStep} from "./core/promotion.mjs";
+import {loadRecordedSchedule} from "./core/timing-slot.mjs";
 import {run as runAutoloaderStage} from "./core/autoloader.mjs";
 import {
     formatAddressResults,
@@ -94,7 +95,20 @@ export async function run() {
 
     try {
         let canaryTimingSchedule = null;
+        // A previous successful run recorded its winning schedule inside the
+        // save. Start from it instead of the stock table; a missing or
+        // invalid record leaves the stock behaviour untouched.
+        // From yyoossk/CivSwitchFS (51b7453).
+        try {
+            const recordedTiming = await loadRecordedSchedule();
+            if (recordedTiming) {
+                canaryTimingSchedule = recordedTiming.schedule;
+                await emitStage("TIMING: recorded schedule loaded (win " +
+                    recordedTiming.wins + "); starting from it.");
+            }
+        } catch (ignored) {}
         let attemptLimit = BASE_ATTEMPTS;
+        let wedgeAnnounced = false;
         let positiveAttemptsTotal = 0;
         let positiveWindowsTotal = 0;
 
@@ -105,6 +119,12 @@ export async function run() {
                 attempt < MAX_TOTAL_ATTEMPTS);
             positiveAttemptsTotal += result.positiveAttempts || 0;
             positiveWindowsTotal += result.positiveWindows || 0;
+
+            if (globalThis.__IPC_WEDGED && !wedgeAnnounced) {
+                wedgeAnnounced = true;
+                await emitStage("File-system service stopped responding; " +
+                    "the run was stopped safely.");
+            }
 
             if (result.permissionProven) {
                 if (result.promotionRestored && result.safeToRetry) {
@@ -346,6 +366,21 @@ async function runTrackedAttempt(canaryTimingSchedule,
         for (const line of formatFinalTimingSchedule(
             attemptState.canaryTimingSchedule)) {
             await emitStage(line);
+        }
+    }
+
+    // The autoloader stage used to block here from inside onElevated, which
+    // kept Phase 6 of the promotion open and made every attempt look unsafely
+    // handed off.  It records its bridge instead; run it now that the payload
+    // has reached its end state.  This call does not return while the bridge
+    // serves the game/RO frontend, which is the intended behaviour.
+    if (typeof globalThis.__AUTOLOADER_BRIDGE__ === "function") {
+        try {
+            await emitVerboseStage("AUTOLOADER: starting the FS bridge");
+            await globalThis.__AUTOLOADER_BRIDGE__();
+        } catch (error) {
+            await emitVerboseStage("AUTOLOADER: bridge failed: " +
+                (error && error.message ? error.message : error));
         }
     }
 
@@ -988,6 +1023,11 @@ async function runPayload(attemptState, allowTimingAdjustments = true) {
 
     await emitStage("Checking access to user storage...");
     cleanupWorkerStateSafe = false;
+
+    // The schedule in effect now is the one that won the canary campaign;
+    // the autoloader stage records it into the save for the next boot.
+    globalThis.__AUTOLOADER_WIN_SCHEDULE =
+        copyCanaryTimingSchedule(attemptState.canaryTimingSchedule);
 
     const promotion = await runPromotionStep({
         config, addressPlan: address.addressPlan,
