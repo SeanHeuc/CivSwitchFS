@@ -58,6 +58,7 @@ import {
     emitVerboseStage
 } from "./core/log-stage.mjs";
 import {clearVisualLog, installVisualLogPatch} from "./core/visuals.mjs";
+import {installAutoloaderUI} from "./core/ui.mjs";
 
 const {
     allocPage,
@@ -89,9 +90,22 @@ const NOT_FOUND = 0x202;
 // ---------------------------------------------------------------------------
 
 export async function run() {
-    installVisualLogPatch();
+    // Our own surface replaces CivSwitchFS's log panel: it renders the two
+    // stages a user watches and hides the rest. If it cannot install (no
+    // document), fall back to the upstream panel verbatim.
+    const ui = installAutoloaderUI();
+    if (!ui) installVisualLogPatch();
     const previousVerboseLogging = setVerboseLogging(VERBOSE_LOGGING);
-    const previousLogPolicy = setLogPolicy(stageOnlyLog);
+    // Every line the payload emits goes through this policy. Our UI decides
+    // what is worth showing; without it, keep the upstream stage filter.
+    const previousLogPolicy = setLogPolicy(ui
+        ? (message => {
+            if (ui.handle(message)) return null;   // consumed
+            if (message && message.startsWith("\u0001stage:"))
+                return message.slice("\u0001stage:".length);
+            return null;
+        })
+        : stageOnlyLog);
 
     try {
         let canaryTimingSchedule = null;
