@@ -58,6 +58,7 @@ import {
     emitVerboseStage
 } from "./core/log-stage.mjs";
 import {clearVisualLog, installVisualLogPatch} from "./core/visuals.mjs";
+import {installAutoloaderUI} from "./core/ui.mjs";
 
 
 const {

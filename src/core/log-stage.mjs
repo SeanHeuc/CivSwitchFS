@@ -4,27 +4,29 @@
 // only decides the colour. There is no mapping table anywhere: if a line is
 // emitted, that is the line the user reads.
 //
-// Marker format, prefixed to the message:
+// The encoding is not defined here. It comes from the shared library
+// (packages/userland/lib/log-levels.mjs), which is the single place that knows
+// a level is one C0 control character followed by a colon:
 //
-//   \u0001<level>:<text>
+//   \u000e debug   \u000f info   \u0010 stage
+//   \u0011 ok      \u0012 err    \u001f progress:<percent>:<label>
 //
-// level is one of
-//   debug   hidden unless the debug switch is on (grey when shown)
-//   info    shown, grey
-//   stage   shown, amber -- this is a step the user is waiting for
-//   ok      shown, green -- a milestone
-//   err     shown, red   -- a failure; the UI finishes the run red
-//
-// A separate progress marker carries the bar:
-//
-//   \u0002<percent>:<label>
+// That matters because two different stages emit these lines and one UI reads
+// them: the install stage (the chat payload) and this one. They used to carry
+// separate encodings that had already drifted, so half the second stage's
+// output arrived unparseable.
 
 import coreRuntime, {waitMs} from "./runtime.mjs";
+import {
+    LEVEL_CHARS,
+    PROGRESS_CHAR,
+    logLine,
+    progressLine,
+    parseLogLine
+} from "../../../../packages/userland/lib/log-levels.mjs";
 
 const {log} = coreRuntime;
 
-const LEVEL_MARKER = "";
-const PROGRESS_MARKER = "";
 const LOG_PAUSE_MS = 30;
 
 let debugEnabled = false;
@@ -43,18 +45,18 @@ export function isDebugEnabled() {
 /// Kept for the payload supervisor, which installs it as the log policy.
 export function stageOnlyLog(message) {
     if (typeof message !== "string") return null;
-    if (message.startsWith(LEVEL_MARKER)) {
-        if (message.startsWith(LEVEL_MARKER + "debug:") && !debugEnabled)
+    const parsed = parseLogLine(message);
+    if (parsed) {
+        if (parsed.kind === "line" && parsed.level === "debug" && !debugEnabled)
             return null;
         return message;
     }
-    if (message.startsWith(PROGRESS_MARKER)) return message;
     // Unmarked lines are developer detail.
-    return debugEnabled ? LEVEL_MARKER + "debug:" + message : null;
+    return debugEnabled ? logLine("debug", message) : null;
 }
 
 async function emit(level, message) {
-    await log(LEVEL_MARKER + level + ":" + message);
+    await log(logLine(level, message));
 }
 
 /// Developer detail: hidden unless the debug switch is on.
@@ -68,7 +70,7 @@ export async function emitInfo(message) {
     if (message) await emit("info", message);
 }
 
-/// A step in progress: the UI turns the bar on this.
+/// A step in progress: the UI shows it in the header and advances the bar.
 export async function emitStage(message) {
     if (!message) return;
     await emit("stage", message);
@@ -87,8 +89,7 @@ export async function emitError(message) {
 
 /// Advances the bar. percent is 0..100; label replaces the status text.
 export async function emitProgress(percent, label) {
-    await log(PROGRESS_MARKER + Math.max(0, Math.min(100, percent)) + ":" +
-        (label || ""));
+    await log(progressLine(percent, label || ""));
 }
 
 /// Back-compat: the old name for developer detail.

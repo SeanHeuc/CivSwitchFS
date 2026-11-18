@@ -6,6 +6,10 @@ const LEGACY_LOGGER_KEY = "__CIVSWITCHFS_VISUAL_LOGGER__";
 const LEGACY_STATE_KEY = "__CIVSWITCHFS_VISUAL_LOG_STATE__";
 const BETTER_CONSOLE_FORWARDER = "__civSwitchBetterConsoleForwarder";
 const LOG_LABEL = "CivSwitchFS logs";
+
+// The console ships a single font family. Use its actual face names rather
+// than a generic "monospace" the system does not have.
+const UI_FONT = "nintendo_udsg-r_std, nintendo_udsg-db_std, sans-serif";
 const STATUS_KEY = "__CIVSWITCHFS_STATUS_BAR__";
 
 export function installVisualLogPatch() {
@@ -168,7 +172,7 @@ function ensureStatusBar(document) {
         padding: "5px 14px",
         background: "rgba(20, 22, 26, 0.96)",
         color: "#9bcaff",
-        fontFamily: '"nintendo_udsg-r_std", "nintendo_udsg-db_std", sans-serif",
+        fontFamily: UI_FONT,
         fontSize: "14px",
         lineHeight: "1.35",
         borderBottom: "1px solid #3a3f4b",
@@ -252,7 +256,7 @@ function applyConsoleStyle(output, document) {
         padding: "40px 0 160px",
         overflowY: "auto",
         overflowX: "hidden",
-        fontFamily: '"nintendo_udsg-r_std", "nintendo_udsg-db_std", sans-serif",
+        fontFamily: UI_FONT,
         fontSize: compact ? "15px" : "18px",
         lineHeight: "1.5",
         background: "#282c34",
@@ -283,7 +287,7 @@ function applyLegacyConsoleStyle(output, document) {
         padding: "40px 14px 160px",
         overflowY: "auto",
         overflowX: "hidden",
-        fontFamily: '"nintendo_udsg-r_std", "nintendo_udsg-db_std", sans-serif",
+        fontFamily: UI_FONT,
         fontSize,
         lineHeight: "1.5",
         background: "#282c34",
