@@ -200,11 +200,7 @@ window.__cfsCreateSaveFS = function (c) {
             check('create', [path(path1, name), BigInt(bytes.length)]);
             var handle = open(name, 2);
             try {
-                var written = 0;
-                var startedAt = Date.now();
-                var slowest = 0;
                 for (var offset = 0; offset < bytes.length; offset += WRITE_BLOCK) {
-                    var blockStart = Date.now();
                     var part = bytes.subarray(offset, offset + WRITE_BLOCK);
                     c.write_buffer(buffer, part);
                     check('write', [
@@ -214,17 +210,14 @@ window.__cfsCreateSaveFS = function (c) {
                         BigInt(part.length),
                         option
                     ]);
-                    // Yield periodically rather than after every block: each
-                    // yield is a timer turn, and 18 of them for one save is
-                    // pure overhead. Four blocks keeps a 4 ms frame budget.
-                    var spent = Date.now() - blockStart;
-                    if (spent > slowest) slowest = spent;
-                    if (++written % 4 === 0) await pause();
+                    // One yield per block, as upstream has it. This was
+                    // "optimised" to one yield per four blocks to save timer
+                    // turns, and the write then hung on the first block: the
+                    // service needs the event loop to make progress between
+                    // calls. The 18 yields are not overhead, they are part of
+                    // the protocol.
+                    await pause();
                 }
-                if (typeof log === 'function')
-                    log('\u000e:FS wrote ' + bytes.length + ' B in ' +
-                        written + ' blocks, ' + (Date.now() - startedAt) +
-                        ' ms total, slowest block ' + slowest + ' ms');
             } finally {
                 call('close', [handle]);
             }
