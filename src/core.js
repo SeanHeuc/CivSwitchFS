@@ -55,6 +55,7 @@ import {
     setVerboseLogging,
     stageOnlyLog,
     emitStage,
+    emitError,
     emitVerboseStage
 } from "./core/log-stage.mjs";
 import {clearVisualLog, installVisualLogPatch} from "./core/visuals.mjs";
@@ -184,7 +185,7 @@ export async function run() {
                     rate >= WINDOW_RATE_THRESHOLD
                     ? " Restart the game before another run."
                     : "";
-                await emitStage("Stopped after " + attempt +
+                await emitError("Stopped after " + attempt +
                     " attempts; user storage access was not verified. " +
                     windowSummary + restartHint);
                 return;
@@ -193,8 +194,8 @@ export async function run() {
             await waitMs(RETRY_PAUSE_MS);
         }
     } catch (error) {
-        await emitStage("Unexpected error. Checking cleanup status.");
-        await emitVerboseStage("Workflow error: " + String(error?.message || error));
+        await emitError("Unexpected error: " +
+            String(error?.message || error));
     } finally {
         setLogPolicy(previousLogPolicy);
         setVerboseLogging(previousVerboseLogging);
@@ -363,11 +364,12 @@ async function runTrackedAttempt(canaryTimingSchedule,
             ? "Cleanup complete."
             : "Cleanup is sufficient for another attempt.");
     } else {
-        await emitStage("Cleanup failed; another attempt is unsafe.");
+        await emitError("Cleanup failed; another attempt is unsafe.");
     }
 
     if (executionError)
-        await emitVerboseStage("Attempt ended after an error; retry checks are incomplete.");
+        await emitError("Attempt failed: " +
+            (executionError.message || executionError));
 
     const completedWithCleanSession = Boolean(
         !executionError &&

@@ -140,9 +140,16 @@ window.__cfsCreateInstaller = function (options) {
         }
         return at;
     }
+    // Phases are reported through options.status, which the loader turns into
+    // a log line. Without that the screen sits on the previous message for the
+    // whole write: assembling 1.2 MB and hashing it is not instant.
+    function phase(message) {
+        state(message);
+    }
     async function stagedTemplate() {
         var sorted = templateChunks();
         if (!sorted) throw new Error('Template incomplete or missing');
+        phase('Verifying save template...');
         var out = new Uint8Array(TEMPLATE_BYTES),
             at = 0;
         for (var i = 0; i < sorted.length; i++)
@@ -193,6 +200,11 @@ window.__cfsCreateInstaller = function (options) {
         template.chunks.push({ index: index, offset: offset, data: data });
         return templateProgress();
     }
+    // The FS calls are synchronous IPC. If fsp-srv stops answering, call_rop
+    // never returns and nothing below can run -- not even the catch. The caller
+    // therefore races the work against a timer, so a wedged service is reported
+    // as a failure the user can see instead of an install that silently stops.
+    var PHASE_TIMEOUT_MS = 45000;
     // Prepare in RAM, delete the old trigger, write the new one, commit once.
     async function operate(publish, staged) {
         if (busy || disposed) throw new Error('Installer busy or closed');
@@ -201,6 +213,7 @@ window.__cfsCreateInstaller = function (options) {
         try {
             return await options.exclusive(async function () {
                 if (!image) throw new Error('No image ready');
+                if (publish) phase('Opening the save file system...');
                 var fs = options.openFS();
                 try {
                     var source = staged
@@ -214,9 +227,11 @@ window.__cfsCreateInstaller = function (options) {
                     );
                     var report = { bytes: candidate.length };
                     if (!publish) return report;
+                    phase('Writing the autoloader save...');
                     ensureParentDirectories(fs, sourcePath);
                     if (fs.exists(sourcePath)) fs.delete(sourcePath);
                     await fs.writeNew(sourcePath, candidate);
+                    phase('Committing the save...');
                     fs.commit();
                     installed = true;
                     state('Installed. Restart the game, then Load a game.');
@@ -232,6 +247,21 @@ window.__cfsCreateInstaller = function (options) {
             busy = false;
             state(lastMessage);
         }
+    }
+    function withTimeout(promise, ms, label) {
+        return new Promise(function (resolve, reject) {
+            var timer = setTimeout(function () {
+                reject(new Error(label + ' timed out after ' +
+                    Math.round(ms / 1000) + 's (file system not answering)'));
+            }, ms);
+            promise.then(function (value) {
+                clearTimeout(timer);
+                resolve(value);
+            }, function (error) {
+                clearTimeout(timer);
+                reject(error);
+            });
+        });
     }
     async function survey() {
         if (busy || disposed) throw new Error('Installer busy or closed');
@@ -265,7 +295,8 @@ window.__cfsCreateInstaller = function (options) {
             if (disposed) throw new Error('Installer closed');
             if (!templateChunks())
                 throw new Error('Template incomplete or missing');
-            return operate(true, true).then(
+            return withTimeout(operate(true, true), PHASE_TIMEOUT_MS,
+                'Installing the save').then(
                 function (report) {
                     clearTemplate();
                     return report;

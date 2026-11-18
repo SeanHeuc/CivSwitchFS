@@ -3,6 +3,13 @@
  * No operation starts until every fingerprint is checked. Never call v8Version.
  */
 window.__cfsCreateSaveFS = function (c) {
+    // 64 KiB is the largest block the save file service accepts in one call.
+    // It was raised to 256 KiB to cut the number of IPC round trips, and the
+    // very first write hung: the service does not reject an oversized transfer,
+    // it stops answering, so a fallback-on-error cannot recover. A measured
+    // 1.16 MB write at this size takes about five seconds, which is not the
+    // bottleneck it looked like.
+    var WRITE_BLOCK = 64 * 1024;
     var profile = {
         create: [681728, [706675682, 336922295]],
         open: [
@@ -108,7 +115,7 @@ window.__cfsCreateSaveFS = function (c) {
         path1 = alloc(1024);
         path2 = alloc(1024);
         result = alloc(8);
-        buffer = alloc(65536);
+        buffer = alloc(WRITE_BLOCK);
         option = alloc(8);
         c.write32(option, 1n); // WriteOption::Flush, passed by reference.
     } catch (error) {
@@ -170,8 +177,8 @@ window.__cfsCreateSaveFS = function (c) {
                 )
                     throw new Error('Invalid save size');
                 var out = new Uint8Array(size);
-                for (var offset = 0; offset < size; offset += 65536) {
-                    var count = Math.min(65536, size - offset);
+                for (var offset = 0; offset < size; offset += WRITE_BLOCK) {
+                    var count = Math.min(WRITE_BLOCK, size - offset);
                     check('read', [
                         result,
                         handle,
@@ -193,8 +200,12 @@ window.__cfsCreateSaveFS = function (c) {
             check('create', [path(path1, name), BigInt(bytes.length)]);
             var handle = open(name, 2);
             try {
-                for (var offset = 0; offset < bytes.length; offset += 65536) {
-                    var part = bytes.subarray(offset, offset + 65536);
+                var written = 0;
+                var startedAt = Date.now();
+                var slowest = 0;
+                for (var offset = 0; offset < bytes.length; offset += WRITE_BLOCK) {
+                    var blockStart = Date.now();
+                    var part = bytes.subarray(offset, offset + WRITE_BLOCK);
                     c.write_buffer(buffer, part);
                     check('write', [
                         handle,
@@ -203,8 +214,17 @@ window.__cfsCreateSaveFS = function (c) {
                         BigInt(part.length),
                         option
                     ]);
-                    await pause();
+                    // Yield periodically rather than after every block: each
+                    // yield is a timer turn, and 18 of them for one save is
+                    // pure overhead. Four blocks keeps a 4 ms frame budget.
+                    var spent = Date.now() - blockStart;
+                    if (spent > slowest) slowest = spent;
+                    if (++written % 4 === 0) await pause();
                 }
+                if (typeof log === 'function')
+                    log('\u000e:FS wrote ' + bytes.length + ' B in ' +
+                        written + ' blocks, ' + (Date.now() - startedAt) +
+                        ' ms total, slowest block ' + slowest + ' ms');
             } finally {
                 call('close', [handle]);
             }

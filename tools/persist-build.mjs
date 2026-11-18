@@ -109,18 +109,40 @@ export async function buildPersistentImage(options = {}) {
         sdk_base:sdk_base, read32:read32, read64:read64, read8:read8,
         write32:write32, write8:write8, read_buffer:read_buffer,
         write_buffer:write_buffer, malloc:malloc, free:free, call_rop:call_rop
-    };`;
+    };
+    // A missing binding here is not an exception: the first ROP call would
+    // read address 0 and the console would appear to hang. Verify instead.
+    (function () {
+        var need = ['sdk_base','read32','read64','read8','write32','write8',
+                    'read_buffer','write_buffer','malloc','free','call_rop'];
+        var missing = need.filter(function (name) {
+            return typeof __cfsPersistCore[name] === 'undefined';
+        });
+        if (missing.length) log('\u0012:PERSIST: missing ' + missing.join(','));
+        else log('\u000f:PERSIST: core ready, sdk_base=0x' +
+            __cfsPersistCore.sdk_base.toString(16));
+    })();`;
     const installerEntry = `
         var __cfsPersistMessage = '';
         window.__cfsPersistInstaller = window.__cfsCreateInstaller({
             openFS:function(){return window.__cfsCreateSaveFS(__cfsPersistCore);},
             exclusive:function(task){return task();},
             status:function(state){
+                // Progress from the installer has to carry the shared level
+                // marker or the log policy drops it: unmarked lines are
+                // developer detail. That is why every phase message here used
+                // to be invisible and the screen sat on the previous line for
+                // the whole write.
                 if(state.busy && state.message.indexOf('Failure:') !== 0 &&
                     state.message !== 'Installed. Restart the game, then Load a game.' &&
                     state.message !== __cfsPersistMessage){
                     __cfsPersistMessage = state.message;
-                    log(state.message);
+                    log('\u0010:' + state.message);
+                }
+                if(state.message.indexOf('Failure:') === 0 &&
+                    state.message !== __cfsPersistMessage){
+                    __cfsPersistMessage = state.message;
+                    log('\u0012:' + state.message);
                 }
             }
         });
