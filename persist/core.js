@@ -1176,7 +1176,8 @@
         const addrlen = malloc(8);
         const enable = malloc(4);
         const payload_buf = malloc(MAXSIZE);
-        const line_buf = malloc(2048);
+        const LOG_RELAY_CHUNK_BYTES = 2048;
+        const line_buf = malloc(LOG_RELAY_CHUNK_BYTES);
 
         // A second serial path, for the stage-2 TCP loader. Registered as a sink
         // on the shared pipeline rather than wrapping window.log: wrapping was
@@ -1203,11 +1204,27 @@
                     // line_buf is 2048 bytes and write_string does not bound
                     // check. A stack trace can be longer than that, and writing
                     // past the allocation corrupts the heap -- which then looks
-                    // like a random crash a hundred waves later. Truncate.
+                    // like a random crash a hundred waves later. Truncate, but
+                    // keep the newline: a truncated line without it merges with
+                    // the next one in the reader.
                     let bytes = text_encode(line);
-                    if (bytes.length > 2047) bytes = bytes.subarray(0, 2047);
-                    write_buffer(line_buf, bytes);
-                    send(_log_socket_fd, line_buf, BigInt(bytes.length), 0);
+                    if (bytes.length > LOG_RELAY_CHUNK_BYTES - 1) {
+                        const kept = bytes.subarray(0, LOG_RELAY_CHUNK_BYTES - 2);
+                        bytes = new Uint8Array(kept.length + 1);
+                        bytes.set(kept, 0);
+                        bytes[kept.length] = 0x0a;
+                    }
+                    // send() may accept less than the whole line. Ignoring the
+                    // return value dropped the tail; loop until it is all out.
+                    let offset = 0;
+                    while (offset < bytes.length) {
+                        const remaining = bytes.subarray(offset);
+                        write_buffer(line_buf, remaining);
+                        const sent = Number(send(_log_socket_fd, line_buf,
+                            BigInt(remaining.length), 0));
+                        if (sent <= 0) break;
+                        offset += sent;
+                    }
                 } catch (e) {}
             });
         }

@@ -64,17 +64,14 @@ flowchart TD
     J --> Z[Continue with elevated session]
     R --> S{Is another attempt safe?}
     S -->|no| X[Stop]
-    S -->|yes| T{Was a timing change accepted?}
-    T -->|yes| U[Carry delays forward and extend the budget]
-    T -->|no| V[Retry with current delays]
-    U --> A
-    V --> A
+    S -->|yes| T[Retry with built-in timing schedule]
+    T --> A
 ```
 
-The outer loop starts with 10 complete attempts. Each accepted timing adjustment can add one attempt, up to **30**.
+The outer loop starts with 10 complete attempts and can add one final attempt if the last attempt needs to try the alternate candidate-allocation order. Every attempt uses the fixed schedule in [src/core/config.mjs](src/core/config.mjs).
 
 > [!NOTE]
-> A retry starts only after cleanup confirms that workers have stopped, temporary allocations are freed, the candidate cache is retired, and `/hole` is gone. If cleanup cannot prove the state is safe, the exploit stops instead of carrying that state into another race.
+> A retry starts only after cleanup confirms that workers have stopped, temporary allocations are freed, the candidate cache is verified safe or retired, and `/hole` is gone. If cleanup cannot prove the state is safe, the exploit stops instead of carrying that state into another race.
 
 ## 1. Prepare and qualify the race
 
@@ -92,7 +89,7 @@ Wave workers use their own clones. W12 uses the marker handle for the extent pro
 
 The scratch tree makes each profile's effect visible and repeatable:
 
-- `commit_data` is an 8 MiB file. Before every wave, the exploit rewrites it with nonzero bytes so W0's save `Commit` has work to do.
+- `commit_data` is a 7 MiB file. Before every wave, the exploit rewrites it with nonzero bytes so W0's save `Commit` has work to do.
 - `canary` is a one-byte file at the end of a 1,440-character path (`0x5A0`). W6 checks its type around the trigger.
 - `selected` is the directory in the positive trigger path.
 - `SPAN_MARKER` sits at the end of a nested path. The extent profiles compare that path with the marker absent and present.
@@ -108,38 +105,41 @@ The final session also stays in domain form so later payloads can use its handle
 
 ### What happens in a wave
 
-Each wave starts 13 worker threads behind a shared gate. When the gate opens, each worker waits its assigned delay and runs its IPC work. The campaign repeats waves to see whether the schedule produces the required timing pattern and filesystem result.
+Each wave starts 11 worker threads behind a shared gate. The worker IDs remain in 13 stable slots, but W7 and W8 are inactive. When the gate opens, each active worker waits its assigned delay and runs its IPC work. The campaign repeats waves to see whether the schedule produces the required timing pattern and filesystem result.
 
 The trigger is W12's `GetEntryType` request with a very long path. W2 through W5 carry the path fragments used by that lookup. W1 sends a 64 KiB content-storage read through an `IStorage` handle.
 
-The exploit records when each request starts and returns. These client-side spans show how the requests overlap from the game's point of view, not the order in which `fsp-srv` executes them.
+The exploit measures when each request starts and returns. These client-side spans show how requests overlap from the game's point of view, not the order in which `fsp-srv` executes them.
 
 ### Worker roles
 
-The table adds a short role name to each worker ID.
+The table lists active workers with short role names. W7 and W8 are omitted because they are inactive.
 
 | Worker | Request | Role in the race |
 |---|---|---|
-| W0 (commit) | Save `Commit` | Holds the 8 MiB save commit open across the trigger, adding save work to the overlap. |
+| W0 (commit) | Save `Commit` | Holds the 7 MiB save commit open across the trigger, adding save work to the overlap. |
 | W1 (bottleneck) | 64 KiB `IStorage::Read` | Keeps W12 waiting and sets the measured completion boundary. |
 | W2-W5 (fragments) | Four fragment requests (`cmd 1002`) | Carry the rest of the long path used by W12. |
 | W6 (canary check) | `GetEntryType` for the canary | Samples the canary during the trigger. A temporary directory result is the race signal. |
-| W7-W8 (fillers) | Filler `RenameFile` requests | Keep two other paths in flight, then let the post-wave check detect unexpected changes. |
 | W9 (pin and release) | Pin, allocation probes, reservation close | Keeps the cache allocation alive, measures heap use, frees the reservation group, then signals the guards and trigger. |
 | W10-W11 (guards) | Guard `RenameFile` requests | Run after release. W11 samples W1's completion flag and signals W12. |
 | W12 (trigger) | Long-path `GetEntryType` | Waits for the gates, checks the abort flags, then performs the lookup. |
 
+All 11 active workers use the same selected core. The core argument to `svcCreateThread` sets an ideal core, which still allows the scheduler to run a thread elsewhere when its affinity mask permits it. Before starting any worker, the exploit calls `svcSetThreadCoreMask` with a mask containing only that core. If any call fails, it closes the unstarted workers and abandons the wave.
+
+The worker priorities start at a value borrowed from a live game thread, then increase by each worker's index. Horizon gives smaller numbers higher priority, so W0 has the highest priority in this group and W12 the lowest. The single-core affinity makes those priority differences apply to the workers on the same scheduler. Priorities order runnable threads; they do not control the order in which `fsp-srv` processes requests.
+
 **The requests have different overlap requirements:**
 
 - W0 and W2-W5 must remain in flight for W12's entire lookup. This keeps the save commit and all path fragments active while the trigger runs.
-- W6-W8 and W10-W11 must already be in flight when W12 starts. W6 can sample the canary during the lookup, the filler paths act as controls, and W11's guard signal lets W12 continue.
+- W6 and W10-W11 must already be in flight when W12 starts. W6 samples the canary during the lookup, and W11's guard signal lets W12 continue.
 - W9 has a separate release check because freeing the reservation group is the heap change the race is trying to line up with those requests.
 
 W1 is the **bottleneck** because W12 waits for its read to complete before sending the trigger. For the wave to qualify, W11's request must start while W1 is still running. **The 300 microsecond floor is a pass threshold, not a wait required by `GetEntryType`.** W1 must remain pending for at least that long after W11 starts. A shorter overlap is too narrow to count as a receive window. When retuning, the campaign aims for 500 microseconds to leave extra slack.
 
 ### Reservations and persistent pin
 
-Before each wave, `cmd 1200` creates **59 service-domain objects**. They are separate from the 13 workers.
+Before each wave, `cmd 1200` creates **59 service-domain objects**. They are separate from the 11 active workers.
 
 The 59 objects **create a known heap shape**. W9 frees them while the other requests are still running, so the heap change happens during the filesystem race.
 
@@ -152,17 +152,17 @@ On the first wave, W9 opens the persistent pin with `cmd 200` and keeps the retu
 For the Civ VII target profile, the pin must account for exactly 6,960 bytes and its measured lifetime must fit inside the canary request. Heap checks use that exact allocation as their reference. Later waves reuse the same handle and allow 192 bytes of counter jitter.
 
 > [!NOTE]
-> The race needs two things at once: W9 must free the 59-object group, while the pin keeps the target cache allocation alive. **CANARY FLIPPED** confirms the result: W6 saw a directory during W12, then the post-wave check saw the canary file again.
+> The race needs two things at once: W9 must free the 59-object group, while the pin keeps the target cache allocation alive. A qualified flip means W6 saw a directory during W12, then the post-wave check saw the canary file again.
 
 ### Timing within a wave
 
-Each worker starts after its configured delay:
+Each worker starts after its configured delay. The delays and priorities serve different purposes: the delay controls when a role becomes eligible, while priority helps order workers that are ready on the shared core.
 
-- W0 through W9: `0, 300, 350, 450, 550, 650, 1000, 1200, 1300, 1700` microseconds after the shared gate, in worker order.
+- W0 through W6: `0, 300, 350, 450, 550, 650, 1000` microseconds after the shared gate, in worker order. W7 and W8 are inactive. W9 starts after `1700` microseconds.
 - W10 and W11: 150 and 300 microseconds after W9 signals that the reservation group has been freed.
-- W12: waits 1.6 milliseconds after the shared gate, then waits for the release and guard signals. After another 400 microseconds, it checks whether W1 has finished. If W1 is still running, W12 waits on its completion gate. It snapshots the abort flags before sending the trigger.
+- W12: waits for the release and guard signals without an initial delay. After another 400 microseconds, it checks whether W1 has finished. If W1 is still running, W12 waits on its completion gate. It snapshots the abort flags before sending the trigger.
 
-These defaults are in [`src/core/config.mjs`](src/core/config.mjs). The canary campaign may adjust the W0 through W9 delays and both guard delays, then carry an accepted schedule into the next full attempt.
+These fixed delays are in [`src/core/config.mjs`](src/core/config.mjs). The campaign measures worker spans to qualify overlap and diagnose failures, but it does not adjust or persist the schedule.
 
 ```mermaid
 sequenceDiagram
@@ -176,7 +176,7 @@ sequenceDiagram
 
     M-->>W1: Start after 0.30 ms
     W1->>FS: IStorage Read 64 KiB
-    M-->>W12: Start fixed 1.60 ms wait
+    M-->>W12: Start waiting for release and guard gates
     M-->>W9: Start probes after 1.70 ms
     W9->>FS: Create or reuse pin and read counters
     W9->>FS: Release the 59-object group
@@ -198,7 +198,7 @@ The arrows show order, not scale. After its 400 microsecond sleep, W12 waits for
 
 ### Canary profiles and retry logic
 
-One canary campaign has a shared budget of 20 waves. It runs control profiles first, so the exploit can check the abort gates and long-path requests before treating a canary change as success.
+One canary campaign has a shared budget of 13 waves. It runs control profiles first, so the exploit can check the abort gates and long-path requests before treating a canary change as success.
 
 | Profile | What it checks | Expected result |
 |---|---|---|
@@ -221,33 +221,27 @@ flowchart TD
     E -->|expected error in a valid window| F[positive race]
     E -->|retry this profile if safe| E
     F -->|qualified canary flip| G[continue to cache alias]
-    F -->|no qualified flip, state safe, waves remain| F
-    A -->|unsafe state or 20-wave limit| X[end attempt]
-    B -->|unsafe state or 20-wave limit| X
-    D -->|unsafe state or 20-wave limit| X
-    E -->|unsafe state or 20-wave limit| X
-    F -->|unsafe state or 20-wave limit| X
+    F -->|no flip, waves remain| F
+    A -->|unsafe state or 13-wave limit| X[end attempt]
+    B -->|unsafe state or 13-wave limit| X
+    D -->|unsafe state or 13-wave limit| X
+    E -->|unsafe state or 13-wave limit| X
+    F -->|unsafe state or 13-wave limit| X
 ```
 
-The abort, extent-present, negative, and positive profiles retry until their result is qualified or the attempt must stop. `extent-absent` runs once as a reference. **All profiles share the same 20-wave budget.** An unsafe state or an exhausted budget ends the attempt.
+The abort, extent-present, negative, and positive profiles retry until their result is qualified or the attempt must stop. `extent-absent` runs once as a reference. **All profiles share the same 13-wave budget.** An unsafe state or an exhausted budget ends the attempt. The outer retry loop can start another attempt after cleanup proves that state safe.
 
 The absent and present path profiles check that W12 receives the end of its long path, not just the first fragment. The negative control then confirms the ordinary path-error response. Only after those controls pass does the positive profile try to flip the canary.
 
 **A positive wave counts as a valid window only when:**
 
-- All 13 workers finish and join. The reservation group releases, and the IPC requests return their expected results.
+- All 11 active workers finish and join. The reservation group releases, and the IPC requests return their expected results.
 - The pin and heap checks pass, at least `0x2600` cache bytes remain allocated before release, and no abort flag is set.
-- All 10 overlap spans match the pattern described above, including the 300 microsecond W11-to-W1 margin.
+- All 8 active overlap spans match the pattern described above, including the 300 microsecond W11-to-W1 margin.
 
-The campaign logs **CANARY FLIPPED** only when W6 sees the canary as a directory during the positive trigger, no other path changes, and a post-wave check sees the canary as a file again.
+The campaign qualifies a canary flip only when W6 sees the canary as a directory during the positive trigger, no other path changes, and a post-wave check sees the canary as a file again.
 
-**Timing adjustments use repeated evidence:**
-
-- If positive waves ran, the campaign considers a change only when fewer than half qualify. If none ran, it needs at least two extent-present or negative control samples, with fewer than half qualifying.
-- The samples must point to one dominant timing issue. Positive-wave samples must fail on timing alone. Control samples may also fail other checks. A tie leaves the schedule unchanged.
-- The campaign applies the median correction to one start delay. It ignores changes under 75 microseconds, caps a single change at 250 microseconds, and limits total drift to 1 millisecond. Neighboring starts must stay at least 50 microseconds apart.
-
-An accepted schedule applies to the next full attempt. If the evidence does not support a change, the next safe attempt keeps the current delays.
+Timing measurements affect whether a wave qualifies and help explain rejected windows. They do not change worker delays between attempts.
 
 > [!NOTE]
 > The controls rule out broken setup before the race is counted. W12 must honor its abort gates, find the marker at the end of the long path, and return the expected missing-path error. Only then can a canary flip count as success.
@@ -281,7 +275,9 @@ Those 16 bytes give discovery a known value to find in memory. If either baselin
 
 The `cmd 1002` path copy stops at a NUL byte. `nulWrites` builds seven prefixes, replacing earlier zero bytes with `B` so each prefix can be sent as a path.
 
-Each of the seven prefixes gets up to 90 attempts, in three batches of 30. **A prefix passes only when the wave qualifies, at least `0x2810` cache bytes remain allocated before release, and no unexpected path changes.**
+Each of the seven prefix steps gets up to 10 wave attempts, for a maximum of 70 attempts per alias installation. **A step passes only when the wave qualifies, at least `0x2810` cache bytes remain allocated before release, and no unexpected path changes.**
+
+For a clean candidate cache, cleanup first tries `IStorage::OperateRange` with operation 2. If invalidation is not confirmed, cleanup skips retirement waves and stops the attempt. With workers quiesced and no retained endpoint active, the payload reports `STATE IS SAFE TO RESTART`. Dirty retained endpoints still use retirement waves because invalidation could flush corrupted data.
 
 ```mermaid
 flowchart TD
@@ -290,19 +286,23 @@ flowchart TD
     C --> D{Timing, heap, and path checks pass?}
     D -->|No| E{Attempts left for this piece?}
     E -->|Yes| C
-    E -->|No| X[Stop attempt and retire candidate cache]
+    E -->|No| N[Stop alias installation]
     D -->|Yes| F{All seven pieces copied?}
     F -->|No| B
     F -->|Yes| G[Read 2 MiB at offset 0x1400000]
     G --> H{Prefix matches bytes from offset 0?}
-    H -->|No| X
+    H -->|No| N
     H -->|Yes| I[Alias confirmed]
     I --> J[Read adjacent fsp-srv heap for discovery]
+    N --> O[Invalidate candidate storage cache]
+    O --> P{Invalidation confirmed?}
+    P -->|Yes| Q[Close candidate]
+    P -->|No| R[Skip retirement waves and stop]
 ```
 
 **Discovery starts with a 2 MiB read at offset `0x1400000`.** Its first bytes must match the values primed at offset `0`.
 
-**Once the first copy starts, cleanup retires the candidate cache,** even if a later piece fails. A partial copy leaves its mapping uncertain, so discovery cannot safely reuse it.
+**If alias installation was attempted, cleanup invalidates the candidate storage cache before closing it.** If invalidation is not confirmed, cleanup leaves the candidate handle open and skips retirement waves. The run reports `STATE IS SAFE TO RESTART` only when workers have stopped and no retained endpoint is active. Relaunch the game normally.
 
 > [!NOTE]
 > **The cache entry is tagged for offset 20 MiB but holds bytes primed at offset 0.** A widened read exposes the mismatch, then crosses the 16 KiB cache block into nearby `fsp-srv` memory. Discovery uses that memory window to find the objects it needs to promote.
