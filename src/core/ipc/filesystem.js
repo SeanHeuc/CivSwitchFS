@@ -2,6 +2,22 @@
 
 // -- IPC commands (IFileSystem) ------------------------------------
 
+// Generic IPC command with no path and no inline data.
+//
+// Upstream deleted this as dead code, but the autoloader overlay still uses it
+// to ask a cloned notifier object for its event handle (cmd 0). Restored here
+// rather than inlined: it is the same shape as the other ipc helpers and the
+// overlay already imports it by name.
+function ipcSimpleCmd(handle, cmdId) {
+    const buf = allocPage(0x2000);
+    prepPacket(buf, 4, 8, [
+        [16, 0x49434653],
+        [24, cmdId]
+    ]);
+    sendIPC(handle, buf);
+    return cmifReply(buf);
+}
+
 // FreeSpace (cmd 11) - returns bytes free, or -1 on error.
 function ipcFreeSpace(handle, path) {
     path = path || "/";
