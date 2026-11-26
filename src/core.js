@@ -39,6 +39,11 @@ import {
 } from "./core/steps/cleanup.mjs";
 import {createFspIdentityHelpers} from "./core/helpers/index.mjs";
 import {runPromotionStep} from "./core/promotion.mjs";
+// The autoloader overlay: after promotion succeeds it prepares and boots
+// kaiHEN inside the elevated window. The merge took upstream's core.js,
+// which does not know about it; tools/prepare_cfs.py re-applies the same
+// two edits for the CFS blob, and this is their equivalent here.
+import {run as runAutoloaderStage} from "./core/autoloader.mjs";
 import {
     formatAddressResults,
     formatAliasResult,
@@ -1280,7 +1285,8 @@ async function runPayload(attemptState, runControl = null,
         domainSession: handles.domainSession,
         helpers, rootStageVerified: address.rootStageVerified,
         verifiedIdentityTargets: address.verifiedIdentityTargets,
-        workerStateSafe: address.addressCopy.workerStateSafe
+        workerStateSafe: address.addressCopy.workerStateSafe,
+        onElevated: runAutoloaderStage
     });
 
     cleanupWorkerStateSafe = promotion?.workerStateSafe === true;

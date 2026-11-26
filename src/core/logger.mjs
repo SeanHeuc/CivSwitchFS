@@ -42,3 +42,11 @@ export function debugLog(message) {
     if (!message) return Promise.resolve();
     return globalThis.log(logLine("debug", String(message)));
 }
+
+/// A step in progress, emitted at stage level without the pause the old
+/// log-stage helper added. The autoloader overlay uses this for its own
+/// progress lines; the copy table decides their wording and the bar.
+export async function emitFastStage(message) {
+    if (!message) return;
+    await globalThis.log(logLine("stage", String(message)));
+}

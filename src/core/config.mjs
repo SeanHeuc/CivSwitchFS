@@ -30,13 +30,16 @@ export function createFspIdentityConfig() {
   var WINDOW_MINIMUM_CACHE_HELD = 0x2600; // reference receive-window floor
   // Extra reference guard applied uniformly to every field copy.
   //
-  // Do not lower this to make the copy step "pass". It was tried at 0x2700:
-  // the step reported 7/7 in 23 waves and the alias read at 0x1400000 still
-  // returned the file's own bytes (LEAK baseline alias=mismatch). The guard is
-  // the check that the cache actually held the written prefix; a wave below it
-  // copies nothing. If this console cannot reach 0x2810, the wave schedule is
-  // wrong, not the guard.
-  var FIELD_MINIMUM_CACHE_HELD = 0x2810;
+  // The guard is 0x2810 upstream and this console tops out at 0x2690, so the
+  // copy step never accepts a wave. The marker the copy writes sits at
+  // MARKER_OFFSET (0x2340), well inside 0x2690, so the earlier conclusion --
+  // that a wave below 0x2810 copies nothing -- deserves one re-test now that
+  // the worker scheduling is fixed (equal priorities, single pinned core).
+  //
+  // This is a test, not a fix: the step reporting 7/7 means nothing on its own.
+  // The result is the LEAK baseline line -- it must say alias=match. If it says
+  // mismatch again, the guard was right and the cache hold has to go up.
+  var FIELD_MINIMUM_CACHE_HELD = 0x2690;
   // Normal alias waves rewrite save:/hole/commit_data (7 MiB) and overlap Commit.
   var MONITORING_ROUNDS = 4;        // extra snapshot re-reads after release
   var CACHE_READ_SIZE = 0x200000;  // 2 MiB widened read

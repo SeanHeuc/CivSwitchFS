@@ -5,7 +5,7 @@
 // consumes its facade for SD/bootstrap/ldr:ro/HEN work.
 import {runFs} from "./autoloader-fs.mjs";
 import {createKaihen} from "./autoloader-kaihen.mjs";
-import {emitFastStage} from "./log-stage.mjs";
+import {emitFastStage} from "./logger.mjs";
 import {storeRecordedSchedule} from "./timing-slot.mjs";
 
 const BUILD_UTC = "2026-11-15T14:53:49Z";

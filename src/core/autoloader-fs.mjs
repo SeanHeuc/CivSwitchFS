@@ -2,7 +2,7 @@
 // fsp-srv identity is promoted and before CFS returns.  The first step is a
 // real SD-card check; the kaiHEN native stage will be ported here next.
 import coreRuntime, {waitMs} from "./runtime.mjs";
-import {emitFastStage} from "./log-stage.mjs";
+import {emitFastStage} from "./logger.mjs";
 
 const DEV_MODE = () => globalThis.__AUTOLOADER_DEV__ === true;
 const PROD_PREFIXES = [
