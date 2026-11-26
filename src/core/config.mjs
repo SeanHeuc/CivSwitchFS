@@ -72,7 +72,13 @@ export function createFspIdentityConfig() {
   // Active worker roles in this wave. Change this single list to add
   // or remove roles without touching the rest of the pipeline.
   // Slot indices are stable (roleLabels[i] is always the same role).
-  var workerRoles = [0, 1, 2, 3, 4, 5, 6, 9, 10, 11, 12];
+  // Upstream ships [0,1,2,3,4,5,6,9,10,11,12] ("no fillers"). On this console
+  // that holds 0x690 cache bytes at pre-release -- below even the 0x2600 floor,
+  // so every control wave is rejected with reject=pre-release and the campaign
+  // never reaches the positive waves. The two filler roles contribute exactly
+  // 0x2000 between them (13 workers measured 0x2690, 11 measured 0x690), so
+  // they are needed here. The list is the supported knob for this.
+  var workerRoles = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   var WORKER_COUNT = workerRoles.length;
 
   var throughRoles = ["commit", "frag0", "frag1", "frag2", "frag3"];
