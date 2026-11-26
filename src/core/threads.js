@@ -204,6 +204,21 @@ function startRawWorker(worker) {
     return 0;
 }
 
+// Create and start in one call.
+//
+// Upstream removed this as a convenience wrapper; the autoloader overlay uses
+// it in four places (SD probe, RO donor staging, kaiHEN launch). Same body as
+// before the merge.
+function launchRawWorker(frameAddr, scheduling, reusable) {
+    var worker = createRawWorker(frameAddr, scheduling, reusable);
+    if (worker.rc !== 0) return worker;
+    if (startRawWorker(worker) !== 0) {
+        call_rop(F_CloseHandle, BigInt(worker.handle));
+        worker.handle = 0;
+    }
+    return worker;
+}
+
 // Wait for a raw thread to finish using svcWaitSynchronization.
 // Returns true if the thread exited, false on timeout.
 function waitRawThread(handle, timeoutNs, reusableWaitBuf) {
