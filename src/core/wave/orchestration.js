@@ -172,8 +172,18 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     var createFailed = false;
     for (var wi = 0; wi < workerCount; wi++) {
         var role = workerRoles[wi];
+        // One priority for every worker, as the pre-merge engine had.
+        //
+        // Upstream staggers them (base + index) so the single pinned core runs
+        // them in role order. On this console the trigger -- role 12, the
+        // lowest priority of the set -- is then only scheduled when every other
+        // worker blocks, and a wave was observed where it never signalled its
+        // gates at all: the guards waited, `svcWaitSynchronization` timed out
+        // after five seconds, and the run ended "worker state unsafe" with no
+        // cleanup, i.e. a hard reboot. Equal priorities round-robin, so no role
+        // can be starved by the others.
         workers[role] = createRawWorker(frames[role].frame,
-            { priority: scheduling.priority + wi, core: pinCore },
+            { priority: scheduling.priority, core: pinCore },
             resources[role]);
 
         if (workers[role].rc !== 0) {
