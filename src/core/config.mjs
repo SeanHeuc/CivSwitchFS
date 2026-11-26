@@ -25,6 +25,13 @@ export function createFspIdentityConfig() {
   var MARKER_OFFSET = 0x2340;      // byte offset into cache entry metadata
   var WINDOW_MINIMUM_CACHE_HELD = 0x2600; // reference receive-window floor
   // Extra reference guard applied uniformly to every field copy.
+  //
+  // Do not lower this to make the copy step "pass". It was tried at 0x2700:
+  // the step reported 7/7 in 23 waves and the alias read at 0x1400000 still
+  // returned the file's own bytes (LEAK baseline alias=mismatch). The guard is
+  // the check that the cache actually held the written prefix; a wave below it
+  // copies nothing. If this console cannot reach 0x2810, the wave schedule is
+  // wrong, not the guard.
   var FIELD_MINIMUM_CACHE_HELD = 0x2810;
   var CACHE_READ_SIZE = 0x200000;  // 2 MiB widened read
   var CONTROL_SIZE = 0x4000;       // 16 KiB — one cache block

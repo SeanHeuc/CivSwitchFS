@@ -7,7 +7,7 @@ window.__cfsCreateInstaller = function (options) {
     // already created save:/saves/Single. A console that never saved a game has
     // no such tree and the create fails with 0x202 (PathNotFound). Create the
     // missing parents first. exists() is checked here rather than relying on
-    // mkdir's own probe: with the directory already present its post-check
+    // mkdir's own post-check: with the directory already present its post-check
     // reads the result word and would reject a valid tree.
     function ensureParentDirectories(fs, path) {
         var parts = path.split('/');
@@ -140,16 +140,9 @@ window.__cfsCreateInstaller = function (options) {
         }
         return at;
     }
-    // Phases are reported through options.status, which the loader turns into
-    // a log line. Without that the screen sits on the previous message for the
-    // whole write: assembling 1.2 MB and hashing it is not instant.
-    function phase(message) {
-        state(message);
-    }
     async function stagedTemplate() {
         var sorted = templateChunks();
         if (!sorted) throw new Error('Template incomplete or missing');
-        phase('Verifying save template...');
         var out = new Uint8Array(TEMPLATE_BYTES),
             at = 0;
         for (var i = 0; i < sorted.length; i++)
@@ -173,15 +166,26 @@ window.__cfsCreateInstaller = function (options) {
             offset % 4 ||
             offset > TEMPLATE_B64
         )
-            throw new Error('Template chunk invalid');
-        if (
-            typeof data !== 'string' ||
-            data.length % 4 ||
-            data.length > MAX_CHUNK ||
-            !/^[A-Za-z0-9+/]{4,}={0,2}$/.test(data) ||
-            (data.indexOf('=') !== -1 && offset + data.length !== TEMPLATE_B64)
-        )
-            throw new Error('Base64 chunk invalid');
+            throw new Error('Template chunk invalid: index=' + index +
+                ' offset=' + offset + ' limit=' + TEMPLATE_B64);
+        if (typeof data !== 'string')
+            throw new Error('Base64 chunk invalid: not a string (' +
+                typeof data + ')');
+        if (data.length % 4)
+            throw new Error('Base64 chunk invalid: length ' + data.length +
+                ' is not a multiple of 4 (index=' + index + ')');
+        if (data.length > MAX_CHUNK)
+            throw new Error('Base64 chunk invalid: length ' + data.length +
+                ' exceeds ' + MAX_CHUNK);
+        if (!/^[A-Za-z0-9+/]{4,}={0,2}$/.test(data))
+            throw new Error('Base64 chunk invalid: bad characters at index=' +
+                index + ' length=' + data.length +
+                ' head=' + JSON.stringify(data.slice(0, 12)) +
+                ' tail=' + JSON.stringify(data.slice(-12)));
+        if (data.indexOf('=') !== -1 && offset + data.length !== TEMPLATE_B64)
+            throw new Error('Base64 chunk invalid: padding at index=' + index +
+                ' offset=' + offset + ' len=' + data.length +
+                ' end=' + (offset + data.length) + ' expected=' + TEMPLATE_B64);
         if (offset + data.length > TEMPLATE_B64)
             throw new Error('Chunk out of template bounds');
         if (template.id !== id) template = { id: id, chunks: [] };
@@ -200,39 +204,47 @@ window.__cfsCreateInstaller = function (options) {
         template.chunks.push({ index: index, offset: offset, data: data });
         return templateProgress();
     }
-    // The FS calls are synchronous IPC. If fsp-srv stops answering, call_rop
-    // never returns and nothing below can run -- not even the catch. The caller
-    // therefore races the work against a timer, so a wedged service is reported
-    // as a failure the user can see instead of an install that silently stops.
-    var PHASE_TIMEOUT_MS = 45000;
     // Prepare in RAM, delete the old trigger, write the new one, commit once.
     async function operate(publish, staged) {
         if (busy || disposed) throw new Error('Installer busy or closed');
         busy = true;
-        state(publish ? 'Installing…' : 'Preparing save…');
+        // ASCII only: this string travels over the serial relay, which forwards
+        // bytes, so a U+2026 ellipsis arrives as mojibake ("Installing&").
+        state(publish ? 'Installing...' : 'Preparing save...');
         try {
             return await options.exclusive(async function () {
                 if (!image) throw new Error('No image ready');
-                if (publish) phase('Opening the save file system...');
+                if (typeof log === 'function') log('\u000f:STEP openFS begin');
                 var fs = options.openFS();
+                if (typeof log === 'function') log('\u000f:STEP openFS done');
                 try {
                     var source = staged
                         ? await stagedTemplate()
                         : await fs.read(sourcePath);
+                    if (typeof log === 'function')
+                        log('\u000f:STEP source ready ' + (source && source.length));
                     var candidate = codec.replace(
                         source,
                         image.stage,
                         image.triggerTiming,
                         image.hideTriggerText
                     );
+                    if (typeof log === 'function')
+                        log('\u000f:STEP replace done ' + candidate.length);
                     var report = { bytes: candidate.length };
                     if (!publish) return report;
-                    phase('Writing the autoloader save...');
                     ensureParentDirectories(fs, sourcePath);
+                    if (typeof log === 'function')
+                        log('\u000f:STEP parents done');
                     if (fs.exists(sourcePath)) fs.delete(sourcePath);
+                    if (typeof log === 'function')
+                        log('\u000f:STEP old removed, writing');
                     await fs.writeNew(sourcePath, candidate);
-                    phase('Committing the save...');
+                    if (typeof log === 'function')
+                        log('\u000f:STEP write done, committing');
                     fs.commit();
+                    if (typeof log === 'function')
+                        log('\u000f:STEP commit done');
                     installed = true;
                     state('Installed. Restart the game, then Load a game.');
                     return report;
@@ -247,21 +259,6 @@ window.__cfsCreateInstaller = function (options) {
             busy = false;
             state(lastMessage);
         }
-    }
-    function withTimeout(promise, ms, label) {
-        return new Promise(function (resolve, reject) {
-            var timer = setTimeout(function () {
-                reject(new Error(label + ' timed out after ' +
-                    Math.round(ms / 1000) + 's (file system not answering)'));
-            }, ms);
-            promise.then(function (value) {
-                clearTimeout(timer);
-                resolve(value);
-            }, function (error) {
-                clearTimeout(timer);
-                reject(error);
-            });
-        });
     }
     async function survey() {
         if (busy || disposed) throw new Error('Installer busy or closed');
@@ -295,8 +292,7 @@ window.__cfsCreateInstaller = function (options) {
             if (disposed) throw new Error('Installer closed');
             if (!templateChunks())
                 throw new Error('Template incomplete or missing');
-            return withTimeout(operate(true, true), PHASE_TIMEOUT_MS,
-                'Installing the save').then(
+            return operate(true, true).then(
                 function (report) {
                     clearTemplate();
                     return report;

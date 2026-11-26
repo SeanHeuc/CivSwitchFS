@@ -12,57 +12,40 @@
 
     document.body.innerHTML='';
     
-    window.log = function lazyLog(msg) {
-        var MAX  = 37;
-        var COLS = 146;
-        var FS   = window.innerHeight / MAX * 0.95;
-    
-        var pre = document.createElement('pre');
-        Object.assign(pre.style, {
-            position:  'fixed',
-            top:       '0',
-            left:      '0',
-            right:     '0',
-            bottom:    '0',
-            margin:    '0',
-            padding:   '8px',
-            overflow:  'hidden',
-            fontFamily:'monospace',
-            fontSize:  FS + 'px',
-            lineHeight:'1.0',
-            background:'#000',
-            color:     '#fff',
-            whiteSpace:'pre',
-        });
-        document.body.appendChild(pre);
-    
-        var lines = [];
-    
-        function splitToRows(text) {
-            if (!text) return ['\u00A0'];
-            var rows = [], t = text;
-            while (t.length > COLS) { rows.push(t.slice(0, COLS)); t = t.slice(COLS); }
-            rows.push(t);
-            return rows;
-        }
-    
-        var tail = Promise.resolve();
-    
-        window.log = function log(msg) {
-            tail = tail.then(function() {
-                String(msg).split('\n').forEach(function(part) {
-                    splitToRows(part).forEach(function(row) { lines.push(row); });
-                });
-                while (lines.length > MAX) lines.shift();
-                pre.textContent = lines.join('\n');
-                return new Promise(resolve => requestAnimationFrame(resolve));
-            });
-            return tail;
-        };
-    
-        return window.log(msg);
-    };
-    
+    // The log surface, for stage two.
+    //
+    // This payload runs in a fresh process after Civ7 restarts, so it cannot
+    // inherit the pipeline the chat payload installed -- that process is gone.
+    // It therefore installs its own, from the same modules, so both stages draw
+    // the same panel and emit the same format.
+    //
+    // There is no fallback surface. Upstream shipped its own <pre> logger here
+    // and this file kept it as a "standalone build" path -- but that path is
+    // what put a second, differently-styled UI on screen whenever anything in
+    // the chain went wrong, which is worse than no UI at all: it looks like the
+    // product, so it is mistaken for the product. The pipeline and the panel are
+    // bundled unconditionally by tools/persist-build.mjs, and if they are
+    // missing the payload throws instead of drawing something else.
+    //
+    // The bundle itself is injected at PANEL_INJECT below, not here: this file
+    // is minified in place, so the definitions have to exist before the first
+    // call. Calling installLog() at this point used to throw "installLog is not
+    // a function" -- the panel was defined a hundred lines further down -- and
+    // the console showed a black screen with no error, which is the worst
+    // possible way to fail.
+
+    // PANEL_INJECT: the autoloader's pipeline and panel are spliced in directly
+    // above this line by tools/persist-build.mjs, so the names exist from here
+    // on. Everything below may log.
+    installLog();
+    var __panel = mountAutoloaderUI();
+    if (!__panel) throw new Error("autoloader panel failed to mount");
+    // Stage two's first line. If this is missing from the screen the panel
+    // never came up, and every later line would be missing too -- this one is
+    // the difference between "the payload died at once" and "it ran and the
+    // next step failed".
+    log("\u0010:Autoloader ready (stage 2).");
+
     function sleep(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
     }
@@ -1124,6 +1107,11 @@
 
         // ==== remote JS loader ====
         const PORT = 9026;
+        // How long one listener stays up waiting for the workstation. Long
+        // enough that the operator can read the address off the screen and
+        // connect; short enough that an unattended console eventually rebuilds
+        // instead of sitting on a socket that may have gone stale.
+        const ACCEPT_WAIT_MS = 10 * 60 * 1000;
 
         const MAXSIZE = 500 * 1024;
 
@@ -1190,18 +1178,47 @@
         const payload_buf = malloc(MAXSIZE);
         const line_buf = malloc(2048);
 
+        // A second serial path, for the stage-2 TCP loader. Registered as a sink
+        // on the shared pipeline rather than wrapping window.log: wrapping was
+        // what let one layer silently replace another. The socket is opened
+        // later, so the sink no-ops until _log_socket_fd is set.
         let _log_socket_fd = null;
-        const _loader_old_log = window.log;
-        window.log = async function (message) {
-            if (_log_socket_fd !== null) {
+        // The socket sink is not optional. Without it the payload still runs
+        // and the log goes nowhere, which is indistinguishable from a console
+        // that died before saying anything -- the exact failure this channel
+        // exists to prevent. A build that forgot to publish addSink is a build
+        // error, so say so on the screen and stop.
+        if (typeof addSink !== "function") {
+            throw new Error("log sink missing: the build did not publish addSink");
+        }
+        {
+            addSink("persist-socket", function (record) {
+                if (_log_socket_fd === null) return;
                 try {
-                    const line = String(message) + "\n";
-                    write_string(line_buf, line);
-                    send(_log_socket_fd, line_buf, text_encode(line).length, 0);
+                    // "<level>:<text>\n", one message per line. The level
+                    // travels with the line so the reader can colour it and the
+                    // saved transcript keeps it; a fixed "info" made every line
+                    // look like routine progress, including the failures.
+                    const line = record.level + ":" + record.text + "\n";
+                    // line_buf is 2048 bytes and write_string does not bound
+                    // check. A stack trace can be longer than that, and writing
+                    // past the allocation corrupts the heap -- which then looks
+                    // like a random crash a hundred waves later. Truncate.
+                    let bytes = text_encode(line);
+                    if (bytes.length > 2047) bytes = bytes.subarray(0, 2047);
+                    write_buffer(line_buf, bytes);
+                    send(_log_socket_fd, line_buf, BigInt(bytes.length), 0);
                 } catch (e) {}
-            }
-            return _loader_old_log(message);
-        };
+            });
+        }
+
+        // There is deliberately no second debug channel here. Stage two's log
+        // leaves the console over the same socket the payload arrived on:
+        // remote_js_loader() points the sink at the client before it evals
+        // anything, so the last line before a crash has already been sent. A
+        // separate listener would be the same job done twice, on a port that
+        // has to be configured and a connection that can fail silently -- the
+        // failure mode that cost us the most time.
 
         function create_socket() {
             for (let i = 0; i < 16; i++) write8(sockaddr_in + BigInt(i), 0);
@@ -1275,7 +1292,7 @@
                 let announced = false;
                 while (current_ip === null) {
                     if (!announced) {
-                        await log("network down - waiting for network..");
+                        await log("\u000f:network down - waiting for network..");
                         announced = true;
                     }
                     await sleep(2000);
@@ -1291,54 +1308,110 @@
                     if (setupFails % 3 === 0) {
                         try { Network.resetNetworkCommunication(); } catch (e) {}
                     }
-                    await log("listener setup failed: " + err.message);
+                    await log("\u0012:listener setup failed: " + err.message);
                     await sleep(2000);
                     continue;
                 }
 
                 const network_str = current_ip + ":" + PORT;
 
-                let acceptFails = 0;
                 let badConns = 0;
                 while (true) {
                     try {
-                        await log("Awaiting payload at " + network_str);
+                        // One line per listener lifetime, not per poll. This used
+                        // to sit inside the poll loop and the transcript filled
+                        // with the same sentence while the console waited.
+                        await log("\u0010:Awaiting payload at " + network_str);
 
-                        write32(addrlen, 16);
-                        const client_fd = accept(sock_fd, sockaddr_in, addrlen);
-
-                        if (client_fd === -1n) {
-                            acceptFails++;
-                            if (acceptFails >= 2) break;
-                            continue;
+                        // accept() is non-blocking on this stack: with nobody
+                        // waiting it returns -1 at once. Upstream gave up after
+                        // two consecutive misses -- a window of roughly one
+                        // frame -- so the operator had to be lucky to connect at
+                        // all, and a connection that landed while the listener
+                        // was being rebuilt was completed by the kernel and then
+                        // dropped by close(), losing the payload with no error
+                        // on either side. Wait a real interval instead.
+                        const acceptDeadline = Date.now() + ACCEPT_WAIT_MS;
+                        let client_fd = -1n;
+                        while (Date.now() < acceptDeadline) {
+                            write32(addrlen, 16);
+                            client_fd = accept(sock_fd, sockaddr_in, addrlen);
+                            if (client_fd !== -1n) break;
+                            await sleep(50);
                         }
-                        acceptFails = 0;
+                        if (client_fd === -1n) {
+                            await log("\u000f:no payload connection in " +
+                                Math.round(ACCEPT_WAIT_MS / 1000) +
+                                "s - rebuilding the listener");
+                            break;
+                        }
+
+                        // The log sink starts here, not after the read. The
+                        // read can fail, and a failure that only ever reaches
+                        // the screen is the one kind of failure this channel
+                        // exists to prevent.
+                        write32(enable, 1);
+                        setsockopt(client_fd, SOL_SOCKET, 0x800, enable, 4);
+                        _log_socket_fd = client_fd;
+
+                        // Framed payload: a 4-byte little-endian length, then
+                        // exactly that many bytes.
+                        //
+                        // Upstream read until recv() returned 0, which makes the
+                        // peer's FIN the end-of-message marker. That only works
+                        // if a half-close leaves the other direction usable, and
+                        // on this stack it does not: once the sender shut down
+                        // its write side, the console's send() failed silently,
+                        // so the log -- the entire reason for the channel --
+                        // stopped at the exact moment the payload started. A
+                        // length prefix needs no FIN, so the connection stays
+                        // whole in both directions for as long as the payload
+                        // runs.
+                        let header_read = 0;
+                        while (header_read < 4) {
+                            const n = Number(recv(client_fd,
+                                line_buf + BigInt(header_read),
+                                4 - header_read, 0));
+                            if (n <= 0) break;
+                            header_read += n;
+                        }
+                        const declared = header_read === 4
+                            ? Number(read32(line_buf)) : 0;
 
                         let total_read = 0;
                         let read_error = false;
 
-                        while (total_read < MAXSIZE) {
-                            const bytes_read = recv(
-                                client_fd,
-                                payload_buf + BigInt(total_read),
-                                MAXSIZE - total_read,
-                                0
-                            );
+                        if (declared <= 0 || declared > MAXSIZE) {
+                            await log("\u0012:bad payload length: " + declared);
+                            read_error = true;
+                        } else {
+                            while (total_read < declared) {
+                                const bytes_read = recv(
+                                    client_fd,
+                                    payload_buf + BigInt(total_read),
+                                    declared - total_read,
+                                    0
+                                );
 
-                            const n = Number(bytes_read);
+                                const n = Number(bytes_read);
 
-                            if (n === 0) break;
-                            if (n < 0) {
-                                await log("read() error: " + n);
-                                read_error = true;
-                                break;
+                                if (n === 0) break;
+                                if (n < 0) {
+                                    await log("\u0012:read() error: " + n);
+                                    read_error = true;
+                                    break;
+                                }
+
+                                total_read += n;
                             }
-
-                            total_read += n;
                         }
 
-                        if (read_error || total_read === 0) {
-                            await log(read_error ? "connection dropped" : "No valid data received");
+                        if (read_error || total_read !== declared) {
+                            await log("\u0012:" + (read_error
+                                ? "connection dropped"
+                                : "incomplete payload: " + total_read +
+                                  " of " + declared + " bytes"));
+                            _log_socket_fd = null;
                             close(client_fd);
                             badConns++;
                             if (badConns >= 3) break;
@@ -1353,17 +1426,13 @@
 
                         const js_code = bytes_to_string(bytes);
 
-                        write32(enable, 1);
-                        setsockopt(client_fd, SOL_SOCKET, 0x800, enable, 4);
-                        _log_socket_fd = client_fd;
-
-                        await log("Executing payload...");
+                        await log("\u0010:Executing payload...");
                         try {
                             try {
                                 await eval(js_code);
-                                await log("Executed successfully");
+                                await log("\u0011:Executed successfully");
                             } catch (e) {
-                                await log("Error in payload: " + e.message);
+                                await log("\u0012:Error in payload: " + e.message);
                                 await log(e.stack);
                             }
                         } finally {
@@ -1372,13 +1441,13 @@
                         }
 
                     } catch (e) {
-                        await log("ERROR in accept loop: " + e.message);
+                        await log("\u0012:ERROR in accept loop: " + e.message);
                         await log(e.stack);
                     }
                 }
 
                 close(sock_fd);
-                await log("listener dead - rebuilding on port " + PORT);
+                await log("\u000f:listener dead - rebuilding on port " + PORT);
             }
         }
         await log("CivSwitch 1.0 by Gezine");

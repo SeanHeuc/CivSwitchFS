@@ -164,6 +164,10 @@ function wrapBundle(bundle, apiEntries) {
 function makePayload(bundle, apiEntries) {
     return `(async () => {\ntry {\n${loadCore()}\n\n` +
         `${wrapBundle(bundle, apiEntries)}\n} catch (__e) {\n` +
-        `await log("PAYLOAD ERROR: " + __e.message);\n` +
-        `await log(__e.stack);\n}\n})()`;
+        // The failure line is a real message and goes to the panel; the stack
+        // is diagnostic and is tagged debug so it reaches the serial console
+        // only. Printing the stack to the panel is how a one-line error became
+        // a full screen of red text during an install.
+        `await log("\\u0012:PAYLOAD ERROR: " + __e.message);\n` +
+        `await log("\\u000e:" + __e.stack);\n}\n})()`;
 }

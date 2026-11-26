@@ -9,8 +9,21 @@ import esbuild from "esbuild";
 import {buildPayload, ROOT} from "./bundle.mjs";
 
 const PROFILE = "civ7-sdk-19f22ec5";
-const CORE_SHA256 =
+// The hash of the pristine upstream bootstrap. Any difference from it must be
+// accounted for by a patch listed below, so a change to vendored code is always
+// a deliberate entry in this file rather than a silent edit.
+const CORE_SHA256_UPSTREAM =
     "a22ca2f93b7fd7f7083df8ca42158e69f990acac9a397bfef58470558caa7df5";
+// Patches this repository applies to the vendored bootstrap on purpose.
+//
+//   log-sink: persist/core.js used to redefine window.log to add its TCP relay.
+//     Three layers were wrapping the logger in turn, so one could silently
+//     replace another -- which is how a panel that had stopped repainting looked
+//     exactly like an install that had stopped working. The relay is now a sink
+//     on the shared pipeline (packages/userland/lib/log.mjs).
+const CORE_PATCHES = ["log-sink", "panel"];
+const CORE_SHA256 =
+    "4bf03cccdfb882ec85144ee6a91b2f55d9a419a817606ac4d87f4f60a66eb363";
 const TEMPLATE_SHA256 =
     "32fa8a0d6dd0a480d8e541e63ea44c4619bc6f7be4282cfc3cb6a4f6d305dfae";
 const DECODER_SHA256 =
@@ -18,9 +31,13 @@ const DECODER_SHA256 =
 const MAX_LOADER_BYTES = 500_000;
 const MAX_STAGE_BYTES = 200_000;
 const BOOTSTRAP_ANCHOR = "            let setupFails = 0;";
-const EARLY_VISUALS_ANCHOR = "    function sleep(ms) {";
-const LOG_RELAY_ANCHOR = "        const _loader_old_log = window.log;";
+// Where the panel bundle is spliced in. Must sit ABOVE the first call to
+// installLog()/mountAutoloaderUI() in persist/core.js, or those calls run
+// before their definitions exist and the console shows a black screen.
+const PANEL_ANCHOR = "    // PANEL_INJECT: the autoloader's pipeline and panel are spliced in directly";
 const PERSIST_DIR = path.join(ROOT, "persist");
+// The shared userland library, one level up from this submodule.
+const USERLAND_LIB = path.join(ROOT, "..", "..", "packages", "userland", "lib");
 
 export async function buildPersistentImage(options = {}) {
     const debugPayload = options.debugPayload === true;
@@ -40,8 +57,16 @@ export async function buildPersistentImage(options = {}) {
         readFile(path.join(ROOT, "LICENSE"), "utf8"),
         readFile(path.join(ROOT, "package.json"), "utf8")
     ]);
-    if (sha256(core) !== CORE_SHA256)
-        throw new Error("Bootstrap CivSwitch non reconnu: empreinte différente");
+    if (sha256(core) !== CORE_SHA256) {
+        const upstream = sha256(core) === CORE_SHA256_UPSTREAM;
+        throw new Error(
+            "Bootstrap CivSwitch non reconnu: empreinte différente" +
+            (upstream
+                ? " (it is the pristine upstream file, but this build expects " +
+                  "the local patches: " + CORE_PATCHES.join(", ") + ")"
+                : " (if this edit is intended, add it to CORE_PATCHES and " +
+                  "update CORE_SHA256 in tools/persist-build.mjs)"));
+    }
     if (sha256(template) !== TEMPLATE_SHA256)
         throw new Error("Template Civ VII non reconnu: empreinte différente");
     if (sha256(decoderSource) !== DECODER_SHA256)
@@ -53,15 +78,30 @@ export async function buildPersistentImage(options = {}) {
     const decoderMatch = decoderSource.match(/const DECODER = `([\s\S]*?)`;/);
     if (!decoderMatch) throw new Error("Décodeur de stage manquant");
 
-    const [payload, visualPrelude] = await Promise.all([
+    const [payload, panelPrelude] = await Promise.all([
         buildPayload({
             debug: debugPayload,
             minifyIdentifiers: minifyPayload
         }),
-        buildPersistedVisualPrelude()
+        buildPanelPrelude()
     ]);
-    const visualCore = injectPersistedVisuals(core, visualPrelude);
-    const assembled = injectPayload(visualCore, payload.payload);
+    const visualCore = injectPersistedVisuals(core, panelPrelude);
+    // The panel is what stage two draws; a silent failure here would ship a
+    // payload that falls back to upstream's <pre> and looks like a different
+    // product. Check the injection actually landed.
+    if (visualCore.indexOf("nintendo_udsg") === -1 ||
+        visualCore.indexOf("isLogInstalled") === -1) {
+        throw new Error(
+            "The autoloader panel did not make it into the persist payload: " +
+            "check buildPanelPrelude() and the PANEL_ANCHOR injection");
+    }
+    const assembled = injectPayload(visualCore, payload.payload,
+        options.manualPayload === true);
+    if (options.manualPayload === true) {
+        const manualPath = path.join(outputDir, "tcp-payload.js");
+        await writeFile(manualPath, payload.payload, "ascii");
+        console.log("manual payload written: " + manualPath);
+    }
     // Keep every outer lexical name visible to the direct eval in the payload.
     // Whitespace-only minification keeps the bootstrap's compatibility contract.
     const transformed = await esbuild.transform(assembled, {
@@ -234,56 +274,82 @@ function standaloneEntry(payload) {
 `;
 }
 
-async function buildPersistedVisualPrelude() {
+// The autoloader's own log pipeline and panel, bundled for stage two.
+//
+// Stage two runs in a fresh process, so it cannot inherit anything stage one
+// installed. Without this bundle it fell back to upstream's <pre>: a black
+// screen with one font and no colours, i.e. a different product from the panel
+// the user had just been watching. The modules are the same ones the chat
+// payload concatenates, resolved through their real imports so there is one
+// implementation rather than a second copy to drift.
+async function buildPanelPrelude() {
+    const entry = path.join(USERLAND_LIB, "ui.mjs");
+    const exports = [
+        `export {installLog, addSink, isInstalled as isLogInstalled} from ` +
+            JSON.stringify(path.join(USERLAND_LIB, "log.mjs").replace(/\\/g, "/")) + ";",
+        `export {mountAutoloaderUI} from ` +
+            JSON.stringify(entry.replace(/\\/g, "/")) + ";"
+    ];
     const result = await esbuild.build({
-        entryPoints: [path.join(ROOT, "src/core/visuals.mjs")],
+        stdin: {
+            contents: exports.join("\n"),
+            resolveDir: USERLAND_LIB,
+            loader: "js"
+        },
         bundle: true,
         platform: "browser",
         format: "iife",
-        globalName: "__CIVSWITCHFS_PERSIST_VISUALS__",
+        globalName: "__CIV_AUTOLOADER_PANEL__",
         target: ["es2020"],
         write: false,
         logLevel: "silent",
         legalComments: "none"
     });
-    return result.outputFiles[0].text +
-        "\n__CIVSWITCHFS_PERSIST_VISUALS__.installEarlyVisualLogPatch();\n";
+    // Publish the entry points under the names persist/core.js calls.
+    const names = [
+        "var installLog = __CIV_AUTOLOADER_PANEL__.installLog;",
+        // addSink has to be published here or persist/core.js sees
+        // typeof addSink === "undefined", skips the socket sink, and the log
+        // goes nowhere while the install carries on -- silence that looks
+        // exactly like a crash.
+        "var addSink = __CIV_AUTOLOADER_PANEL__.addSink;",
+        "var isLogInstalled = __CIV_AUTOLOADER_PANEL__.isLogInstalled;",
+        "var mountAutoloaderUI = __CIV_AUTOLOADER_PANEL__.mountAutoloaderUI;"
+    ];
+    return result.outputFiles[0].text + "\n" + names.join("\n") + "\n";
 }
 
-function injectPersistedVisuals(core, visualPrelude) {
-    if (core.split(EARLY_VISUALS_ANCHOR).length !== 2)
+function injectPersistedVisuals(core, panelPrelude) {
+    if (core.split(PANEL_ANCHOR).length !== 2)
         throw new Error("Bootstrap CivSwitch non reconnu: visual anchor ambiguous");
 
-    let result = core.replace(
-        EARLY_VISUALS_ANCHOR,
-        visualPrelude + "\n" + EARLY_VISUALS_ANCHOR
+    // Only the autoloader's panel is injected.
+    //
+    // This used to also splice in src/core/visuals.mjs -- CivSwitchFS's own log
+    // console. That is the second UI that kept appearing: two surfaces, two
+    // styles, one product. The panel and its pipeline are now the only draw
+    // path, and persist/core.js throws rather than falling back to anything.
+    return core.replace(
+        PANEL_ANCHOR,
+        panelPrelude + "\n" + PANEL_ANCHOR
     );
-
-    const relayStart = result.indexOf(LOG_RELAY_ANCHOR);
-    if (relayStart < 0 || result.indexOf(LOG_RELAY_ANCHOR, relayStart + 1) >= 0)
-        throw new Error("Bootstrap CivSwitch non reconnu: log relay anchor ambiguous");
-    const relayEndMarker = "        };\n\n        function create_socket() {";
-    const relayEnd = result.indexOf(relayEndMarker, relayStart);
-    if (relayEnd < 0)
-        throw new Error("Bootstrap CivSwitch non reconnu: log relay end missing");
-
-    const relay = `        globalThis.__CIVSWITCHFS_PERSIST_LOG_FORWARDER__ = function (message) {
-            if (_log_socket_fd === null) return;
-            try {
-                const line = String(message) + "\\n";
-                write_string(line_buf, line);
-                send(_log_socket_fd, line_buf, text_encode(line).length, 0);
-            } catch (e) {}
-        };
-
-        function create_socket() {`;
-    return result.slice(0, relayStart) + relay +
-        result.slice(relayEnd + relayEndMarker.length);
 }
 
-function injectPayload(core, payload) {
+function injectPayload(core, payload, manualPayload) {
     if (core.split(BOOTSTRAP_ANCHOR).length !== 2)
         throw new Error("Bootstrap CivSwitch non reconnu: anchor ambiguous");
+
+    if (manualPayload) {
+        // Do not embed the payload. The TCP listener then runs normally: the
+        // operator connects, sends the payload, and the logs stream back over
+        // the same socket. This is the development path -- once the payload is
+        // known good it is embedded again and the listener is skipped.
+        //
+        // The payload itself is written to a file (see the caller) so the
+        // operator has exactly the bytes to send.
+        return core;
+    }
+
     // The persistent save is offline: after the autoloader finishes, do not
     // fall through to the TCP loader's "network down" wait loop.
     return core.replace(BOOTSTRAP_ANCHOR,
@@ -298,7 +364,8 @@ function readOptions(args) {
     const options = {
         showText: false,
         debugPayload: false,
-        minifyPayload: false
+        minifyPayload: false,
+        manualPayload: false
     };
     for (let index = 0; index < args.length; index++) {
         const arg = args[index];
@@ -312,6 +379,12 @@ function readOptions(args) {
         }
         if (arg === "--minify-payload") {
             options.minifyPayload = true;
+            continue;
+        }
+        if (arg === "--manual-payload") {
+            // Do not embed the payload: send it over the TCP listener instead.
+            // The payload is written to dist/persist/tcp-payload.js.
+            options.manualPayload = true;
             continue;
         }
         if (["--core", "--template", "--decoder"].includes(arg)) {

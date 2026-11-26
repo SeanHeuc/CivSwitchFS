@@ -53,12 +53,11 @@ import {
 } from "./core/log-format.mjs";
 import {
     setVerboseLogging,
-    stageOnlyLog,
     emitStage,
     emitError,
     emitVerboseStage
 } from "./core/log-stage.mjs";
-import {clearVisualLog, installVisualLogPatch} from "./core/visuals.mjs";
+import {clearVisualLog} from "./core/visuals.mjs";
 import {installAutoloaderUI} from "./core/ui.mjs";
 
 
@@ -92,23 +91,29 @@ const NOT_FOUND = 0x202;
 // ---------------------------------------------------------------------------
 
 export async function run() {
-    // The UI is a sibling module in this same scope (see tools/bundle.mjs and
-    // make_payload.py): it takes over the surface and consumes the marked
-    // log lines. Without a document it is inactive and the payload's own
-    // logger stays as-is.
+    // Logging, three rules and no fallbacks.
+    //
+    //   1. installAutoloaderUI() attaches the panel to the shared pipeline and
+    //      is the same module the install stage uses, so both stages draw the
+    //      same surface. It is required: without it this payload has no way to
+    //      speak to the person watching, and a half-working alternative surface
+    //      is worse than a clear failure.
+    //   2. Every line carries a level with it (see core/log-stage.mjs). The
+    //      panel decides colour and importance from that level; there is no
+    //      mapping table anywhere.
+    //   3. Unmarked lines are developer detail. They still go through the
+    //      pipeline -- the development channel needs them -- but the pipeline
+    //      classifies them as debug, so the panel hides them. The FS payload
+    //      emits thousands of per-wave timing tables that way.
     const ui = typeof installAutoloaderUI === "function"
         ? installAutoloaderUI() : null;
-    if (!ui) installVisualLogPatch();
+    if (!ui)
+        throw new Error("autoloader panel unavailable: cannot report progress");
     const previousVerboseLogging = setVerboseLogging(VERBOSE_LOGGING);
-    // Every line goes through this policy. Marked lines carry their level and
-    // are handed to the UI verbatim; unmarked lines are developer detail and
-    // are dropped before they can reach the screen.
-    const previousLogPolicy = setLogPolicy(ui
-        ? (message => {
-            if (ui.handle(message)) return null;
-            return null;
-        })
-        : stageOnlyLog);
+    const previousLogPolicy = setLogPolicy(message => {
+        // Hand the tagged line to the pipeline; the panel renders it.
+        return typeof message === "string" ? message : null;
+    });
 
     try {
         let canaryTimingSchedule = null;
