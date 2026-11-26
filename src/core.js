@@ -54,7 +54,8 @@ import {
     setVerboseLogging,
     isVerboseLogging,
     log,
-    verboseLog
+    verboseLog,
+    debugLog
 } from "./core/logger.mjs";
 import {installRunInputControls} from "./core/visuals.mjs";
 // The panel is the autoloader's shared surface (packages/userland/lib/ui.mjs),
@@ -319,9 +320,12 @@ async function flushDeferredWaveLogLines(lines, finalSummary = null) {
 
     if (hasWaveLines) {
         // The logger appends synchronously; wait once after all chunks are queued.
-        void log("Detailed wave output follows; it was held until the run ended.");
+        // Debug level, not info: this is the per-wave timing table, and it is
+        // flushed after the verbose switch has been restored. It belongs on the
+        // development channel, not on the panel.
+        void debugLog("Detailed wave output follows; it was held until the run ended.");
         for (let flushFrom = 0; flushFrom < lines.length; flushFrom += 6) {
-            void log(lines.slice(flushFrom, flushFrom + 6).join("\n"));
+            void debugLog(lines.slice(flushFrom, flushFrom + 6).join("\n"));
         }
         lines.length = 0;
     }

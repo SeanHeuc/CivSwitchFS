@@ -1,5 +1,8 @@
 // Start with detailed wave summaries disabled; controller Y toggles the mode.
-export const VERBOSE_LOGGING = false;
+// The per-wave timing tables are what diagnoses a failed window, and they are
+// only collected when this is on. They go out at debug level, so the panel
+// stays clean and the development channel gets everything.
+export const VERBOSE_LOGGING = true;
 
 export function createFspIdentityConfig() {
   // -- Constants and configuration --------------------------------

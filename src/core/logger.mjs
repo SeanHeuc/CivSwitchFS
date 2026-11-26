@@ -32,3 +32,13 @@ export async function verboseLog(message) {
     if (!verboseLogging || !message) return;
     await globalThis.log(logLine("debug", String(message)));
 }
+
+/// Developer detail that must be emitted even when the verbose switch is off.
+///
+/// The deferred wave dump is flushed after the run has restored the switch, so
+/// routing it through verboseLog() would silently drop it. It is debug-level
+/// either way: the panel never shows it, the development channel always gets it.
+export function debugLog(message) {
+    if (!message) return Promise.resolve();
+    return globalThis.log(logLine("debug", String(message)));
+}
