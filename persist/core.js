@@ -1113,7 +1113,11 @@
         // instead of sitting on a socket that may have gone stale.
         const ACCEPT_WAIT_MS = 10 * 60 * 1000;
 
-        const MAXSIZE = 500 * 1024;
+        // Must be at least the build's payload cap (tools/bundle.mjs
+        // MAX_PAYLOAD_BYTES). The buffer itself is allocated only once a client
+        // has connected -- see remote_js_loader -- so the release build, which
+        // never gets there, does not carry it.
+        const MAXSIZE = 768 * 1024;
 
         const F_Socket     = sdk_base + 0x14d4c0n;  // nn::socket::Socket(int, int, int)
         const F_Bind       = sdk_base + 0x14d3b0n;  // nn::socket::Bind(int, const sockaddr*, uint)
@@ -1175,7 +1179,6 @@
         const sockaddr_in = malloc(16);
         const addrlen = malloc(8);
         const enable = malloc(4);
-        const payload_buf = malloc(MAXSIZE);
         const LOG_RELAY_CHUNK_BYTES = 2048;
         const line_buf = malloc(LOG_RELAY_CHUNK_BYTES);
 
@@ -1370,6 +1373,19 @@
                         write32(enable, 1);
                         setsockopt(client_fd, SOL_SOCKET, 0x800, enable, 4);
                         _log_socket_fd = client_fd;
+
+                        // Allocated here, not at startup: the embedded payload
+                        // returns before this point, and a 768 KiB allocation
+                        // before the exploit is heap the exploit cannot use.
+                        const payload_buf = malloc(MAXSIZE);
+                        if (!payload_buf) {
+                            await log("\u0012:no memory for the payload buffer");
+                            _log_socket_fd = null;
+                            close(client_fd);
+                            badConns++;
+                            if (badConns >= 3) break;
+                            continue;
+                        }
 
                         // Framed payload: a 4-byte little-endian length, then
                         // exactly that many bytes.

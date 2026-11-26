@@ -2,7 +2,13 @@
 // The per-wave timing tables are what diagnoses a failed window, and they are
 // only collected when this is on. They go out at debug level, so the panel
 // stays clean and the development channel gets everything.
-export const VERBOSE_LOGGING = true;
+//
+// A build input, not a constant: tools/bundle.mjs defines it from
+// --verbose-payload (implied by --manual-payload). A release build should not
+// pay for collecting a few hundred lines per attempt.
+export const VERBOSE_LOGGING =
+    typeof __CIV_VERBOSE_DEFAULT__ !== "undefined" &&
+    __CIV_VERBOSE_DEFAULT__ === true;
 
 export function createFspIdentityConfig() {
   // -- Constants and configuration --------------------------------

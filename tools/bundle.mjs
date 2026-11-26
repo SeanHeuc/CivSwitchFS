@@ -15,7 +15,9 @@ export const ROOT = path.resolve(
 export const SRC_DIR = path.join(ROOT, "src");
 export const CORE_DIR = path.join(SRC_DIR, "core");
 export const DEFAULT_ENTRY = path.join(SRC_DIR, "core.js");
-export const MAX_PAYLOAD_BYTES = 500_000;
+// The loader's buffer is the real limit (persist/core.js MAXSIZE). Keep them
+// in step; the cap exists to fail at build time instead of mid-transfer.
+export const MAX_PAYLOAD_BYTES = 768_000;
 
 // Loader globals that are always available to an injected payload.
 export const CORE_GLOBALS = [
@@ -52,7 +54,8 @@ export async function buildPayload({
     entry = DEFAULT_ENTRY,
     minify = false,
     debug = false,
-    minifyIdentifiers = true
+    minifyIdentifiers = true,
+    verbose = false
 } = {}) {
     const entryPath = path.resolve(entry);
     const build = minifyBundle => esbuild.build({
@@ -67,7 +70,10 @@ export async function buildPayload({
         minifySyntax: !debug && minifyBundle,
         write: false,
         metafile: true,
-        logLevel: "silent"
+        logLevel: "warning",
+        // config.mjs reads this with a typeof guard, so a bundle built without
+        // the define behaves as false.
+        define: {__CIV_VERBOSE_DEFAULT__: verbose ? "true" : "false"}
     });
 
     const bindings = [...new Set([

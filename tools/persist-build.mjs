@@ -15,16 +15,12 @@ const sha256 = value => createHash("sha256").update(value).digest("hex");
 // a deliberate entry in this file rather than a silent edit.
 const CORE_SHA256_UPSTREAM =
     "a22ca2f93b7fd7f7083df8ca42158e69f990acac9a397bfef58470558caa7df5";
-// Patches this repository applies to the vendored bootstrap on purpose.
-//
-//   log-sink: persist/core.js used to redefine window.log to add its TCP relay.
-//     Three layers were wrapping the logger in turn, so one could silently
-//     replace another -- which is how a panel that had stopped repainting looked
-//     exactly like an install that had stopped working. The relay is now a sink
-//     on the shared pipeline (packages/userland/lib/log.mjs).
-const CORE_PATCHES = ["log-sink", "panel"];
+// persist/core.js is not vendored from anywhere: it lives in this repository's
+// `ui` branch, and git is its history. This hash is only an integrity check --
+// it makes a merge or an accidental edit fail at build time instead of shipping
+// a bootstrap nobody reviewed. The error below prints the new value.
 const CORE_SHA256 =
-    "881164e30ecdd83cad9bfaca3666aed268855f417512b3182043cd129605f1b1";
+    "6e98e87d60e534b17d353cbc22774b3d6d49c20a8ad7ef9d8a413ffa2052f0d8";
 const TEMPLATE_SHA256 =
     "32fa8a0d6dd0a480d8e541e63ea44c4619bc6f7be4282cfc3cb6a4f6d305dfae";
 const DECODER_SHA256 =
@@ -58,15 +54,20 @@ export async function buildPersistentImage(options = {}) {
         readFile(path.join(ROOT, "LICENSE"), "utf8"),
         readFile(path.join(ROOT, "package.json"), "utf8")
     ]);
-    if (sha256(core) !== CORE_SHA256) {
-        const upstream = sha256(core) === CORE_SHA256_UPSTREAM;
+    const actualCoreSha = sha256(core);
+    if (actualCoreSha !== CORE_SHA256) {
+        const upstream = actualCoreSha === CORE_SHA256_UPSTREAM;
+        // Print both hashes. The old message said "update CORE_SHA256" without
+        // saying to what, so every edit of persist/core.js started with a
+        // round trip to `shasum`.
         throw new Error(
-            "Bootstrap CivSwitch non reconnu: empreinte différente" +
+            "Bootstrap CivSwitch non reconnu: empreinte différente\n" +
+            "  expected: " + CORE_SHA256 + "\n" +
+            "  actual:   " + actualCoreSha + "\n" +
             (upstream
-                ? " (it is the pristine upstream file, but this build expects " +
-                  "the local patches: " + CORE_PATCHES.join(", ") + ")"
-                : " (if this edit is intended, add it to CORE_PATCHES and " +
-                  "update CORE_SHA256 in tools/persist-build.mjs)"));
+                ? "  (pristine upstream; this build expects the ui branch version)"
+                : "  (if this edit is intended, update CORE_SHA256 in " +
+                  "tools/persist-build.mjs to the actual value above)"));
     }
     if (sha256(template) !== TEMPLATE_SHA256)
         throw new Error("Template Civ VII non reconnu: empreinte différente");
@@ -82,19 +83,31 @@ export async function buildPersistentImage(options = {}) {
     const [payload, panelPrelude] = await Promise.all([
         buildPayload({
             debug: debugPayload,
-            minifyIdentifiers: minifyPayload
+            minifyIdentifiers: minifyPayload,
+            // Manual payload is the development path, so it collects the wave
+            // tables by default; --verbose-payload forces them on for a
+            // release-shaped build.
+            verbose: options.verbosePayload === true ||
+                options.manualPayload === true
         }),
         buildPanelPrelude()
     ]);
     const visualCore = injectPersistedVisuals(core, panelPrelude);
-    // The panel is what stage two draws; a silent failure here would ship a
-    // payload that falls back to upstream's <pre> and looks like a different
-    // product. Check the injection actually landed.
-    if (visualCore.indexOf("nintendo_udsg") === -1 ||
-        visualCore.indexOf("isLogInstalled") === -1) {
+    // The panel is what stage two draws. Two separate ways this has failed:
+    // the prelude missing entirely, and the prelude landing *below* the calls
+    // that use it (the file is minified in place, so the order is the anchor's
+    // whole job). Presence alone does not catch the second one -- it produced a
+    // black screen with no error.
+    const preludeAt = visualCore.indexOf("__CIV_AUTOLOADER_PANEL__");
+    const logCallAt = visualCore.indexOf("installLog();");
+    const mountCallAt = visualCore.indexOf("mountAutoloaderUI();");
+    if (preludeAt < 0 || logCallAt < 0 || mountCallAt < 0 ||
+        preludeAt > logCallAt || preludeAt > mountCallAt) {
         throw new Error(
-            "The autoloader panel did not make it into the persist payload: " +
-            "check buildPanelPrelude() and the PANEL_ANCHOR injection");
+            "The autoloader panel did not make it into the persist payload " +
+            "above its first use: prelude@" + preludeAt +
+            " installLog()@" + logCallAt + " mountAutoloaderUI()@" +
+            mountCallAt + ". Check buildPanelPrelude() and PANEL_ANCHOR.");
     }
     const assembled = injectPayload(visualCore, payload.payload,
         options.manualPayload === true);
@@ -304,7 +317,7 @@ async function buildPanelPrelude() {
         globalName: "__CIV_AUTOLOADER_PANEL__",
         target: ["es2020"],
         write: false,
-        logLevel: "silent",
+        logLevel: "warning",
         legalComments: "none"
     });
     // Publish the entry points under the names persist/core.js calls.
@@ -367,7 +380,8 @@ function readOptions(args) {
         showText: false,
         debugPayload: false,
         minifyPayload: false,
-        manualPayload: false
+        manualPayload: false,
+        verbosePayload: false
     };
     for (let index = 0; index < args.length; index++) {
         const arg = args[index];
@@ -381,6 +395,11 @@ function readOptions(args) {
         }
         if (arg === "--minify-payload") {
             options.minifyPayload = true;
+            continue;
+        }
+        if (arg === "--verbose-payload") {
+            // Collect the per-wave tables even in a release-shaped build.
+            options.verbosePayload = true;
             continue;
         }
         if (arg === "--manual-payload") {
