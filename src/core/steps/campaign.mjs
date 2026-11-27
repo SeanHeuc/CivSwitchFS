@@ -62,7 +62,6 @@ export async function runControlWaveLoop({
     setupPath,
     setupPkt,
     shouldStop = null,
-    deferredVerboseLines = null,
     attemptNumber = null
 }) {
     let canaryQualified;
@@ -92,7 +91,7 @@ export async function runControlWaveLoop({
     var positiveHealthFailures = 0;
     var positiveGateFailures = Object.create(null);
     var positiveWindowRecords = [];
-    var verboseWaveLines = [];
+    var verboseAttemptHeaderWritten = false;
     var stoppedByUser = false;
     var pinQualificationDiagnostics = null;
     wavesStarted = 0;
@@ -339,8 +338,10 @@ export async function runControlWaveLoop({
             nextProfile = "positive";
         }
 
+        let waveLogLines = null;
+
         if (isVerboseLogging()) {
-            verboseWaveLines.push(formatWaveSummaryLine(attempt + 1, profile, wResult, null, config));
+            waveLogLines = [formatWaveSummaryLine(attempt + 1, profile, wResult, null, config)];
             var rt = wResult.roleTimings;
 
             if (rt) {
@@ -353,51 +354,35 @@ export async function runControlWaveLoop({
                         parts.push(config.roleShort[ri] + "=" + Math.round(t.durationUs));
                     }
                 }
-                verboseWaveLines.push("       ipc-µs: " + parts.join(" "));
+                waveLogLines.push("       ipc-µs: " + parts.join(" "));
+            }
+        }
+
+        await waitMs(0);
+
+        if (waveLogLines && isVerboseLogging()) {
+            const outputLines = [];
+
+            if (!verboseAttemptHeaderWritten && attemptNumber !== null) {
+                outputLines.push("======== ATTEMPT " + attemptNumber + " WAVE DETAILS ========");
+                verboseAttemptHeaderWritten = true;
             }
 
-            // Defer string formatting until after the loop to avoid stretching
-            // the gap before the next wave.
-            verboseWaveLines.push({
-                type: "wave-vector",
+            outputLines.push(...waveLogLines);
+            outputLines.push(formatWaveVectorLine({
                 wave: attempt + 1,
                 profile,
                 result: wResult,
                 w9DelayNs: waveW9DelayNs,
                 betweenStats
-            });
+            }, config));
+            await verboseLog(outputLines.join("\n"));
         }
-
-        await waitMs(0);
 
         if (shouldStop?.()) {
             stoppedByUser = true;
             workflowStopReason = "stopped-by-user";
             break;
-        }
-    }
-
-    for (var lineIndex = 0; lineIndex < verboseWaveLines.length; lineIndex++) {
-        var line = verboseWaveLines[lineIndex];
-
-        if (line && typeof line === "object" &&
-            line.type === "wave-vector") {
-            verboseWaveLines[lineIndex] = formatWaveVectorLine(line, config);
-        }
-    }
-
-    if (Array.isArray(deferredVerboseLines)) {
-        if (verboseWaveLines.length) {
-            deferredVerboseLines.push("======== ATTEMPT " + attemptNumber + " WAVE DETAILS ========");
-            deferredVerboseLines.push(...verboseWaveLines);
-        }
-    } else {
-        // Emit wave output after the loop so logging cannot perturb wave timing.
-        // Keep each display update modest when a run produced many wave rows.
-        for (var flushFrom = 0; flushFrom < verboseWaveLines.length;
-            flushFrom += 6) {
-            await verboseLog(verboseWaveLines.slice(flushFrom, flushFrom + 6)
-                .join("\n"));
         }
     }
 

@@ -106,8 +106,7 @@ export async function run() {
         stopRequested: false,
         stopLogPromise: Promise.resolve(),
         verbosityLogPromise: Promise.resolve(),
-        currentAttempt: 0,
-        deferredWaveLogLines: []
+        currentAttempt: 0
     };
     let inputControls = null;
     let positiveAttemptsTotal = 0;
@@ -277,11 +276,13 @@ export async function run() {
                     finalSummary = formatCanaryFlipSummary(qualifiedCanaryFlipsTotal, positiveAttemptsTotal);
                 }
 
-                await flushDeferredWaveLogLines(runControl.deferredWaveLogLines,
-                                                finalSummary);
+                if (finalSummary) {
+                    await log(finalSummary);
+                    await log("Log display done");
+                }
             } catch (error) {
                 try {
-                    await log("Could not display deferred wave logs: " +
+                    await log("Could not display the final summary: " +
                         String(error?.message || error));
                 } catch {}
             }
@@ -322,29 +323,6 @@ async function beginCleanupLog(attemptState) {
 
     attemptState.cleanupLogStarted = true;
     await log("Cleaning up...");
-}
-
-async function flushDeferredWaveLogLines(lines, finalSummary = null) {
-    const hasWaveLines = Array.isArray(lines) && lines.length > 0;
-
-    if (!hasWaveLines && !finalSummary) {
-        return;
-    }
-
-    if (hasWaveLines) {
-        // The logger appends synchronously; wait once after all chunks are queued.
-        void log("Detailed wave output follows; it was held until the run ended.");
-        for (let flushFrom = 0; flushFrom < lines.length; flushFrom += 6) {
-            void log(lines.slice(flushFrom, flushFrom + 6).join("\n"));
-        }
-        lines.length = 0;
-    }
-
-    if (finalSummary) {
-        void log(finalSummary);
-    }
-
-    await log("Log display done");
 }
 
 function reportAddressProgress(message) {
@@ -787,7 +765,6 @@ async function runPayload(attemptState, runControl = null,
             triggerBuf: buffers.triggerBuf,
             renamePathBuffers,
             shouldStop: () => runControl?.stopRequested === true,
-            deferredVerboseLines: runControl?.deferredWaveLogLines,
             attemptNumber: runControl?.currentAttempt
         });
 
