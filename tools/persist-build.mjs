@@ -20,7 +20,7 @@ const CORE_SHA256_UPSTREAM =
 // it makes a merge or an accidental edit fail at build time instead of shipping
 // a bootstrap nobody reviewed. The error below prints the new value.
 const CORE_SHA256 =
-    "df7e0f292f294c60a703ca48f800ce94f34b87044952249a8ab15c892073f72d";
+    "79c4332cbbb160c47a2afd08e1f2e3956a14b35acacbd41ab7e0701b1a882b31";
 const TEMPLATE_SHA256 =
     "32fa8a0d6dd0a480d8e541e63ea44c4619bc6f7be4282cfc3cb6a4f6d305dfae";
 const DECODER_SHA256 =
@@ -39,6 +39,7 @@ const USERLAND_LIB = path.join(ROOT, "..", "..", "packages", "userland", "lib");
 export async function buildPersistentImage(options = {}) {
     const debugPayload = options.debugPayload === true;
     const minifyPayload = options.minifyPayload === true;
+    const debugUi = options.debugUi === true;
     if (debugPayload && minifyPayload)
         throw new Error("Choose either --debug-payload or --minify-payload");
     const corePath = options.corePath || path.join(PERSIST_DIR, "core.js");
@@ -91,7 +92,8 @@ export async function buildPersistentImage(options = {}) {
         .replace(/\.\d+Z$/, "Z");
     const identity =
         "var __CIV_VERSION__ = " + JSON.stringify(versionMeta.version) + ";\n" +
-        "var __CIV_BUILD_UTC__ = " + JSON.stringify(buildStamp) + ";\n";
+        "var __CIV_BUILD_UTC__ = " + JSON.stringify(buildStamp) + ";\n" +
+        "var __CIV_DEBUG_UI__ = " + (debugUi === true) + ";\n";
 
     const [payload, panelPrelude] = await Promise.all([
         buildPayload({
@@ -404,7 +406,8 @@ function readOptions(args) {
         // sources keep their names. It costs 26% of the payload, so it is on by
         // default; --keep-names is for reading a stack trace.
         minifyPayload: true,
-        manualPayload: false
+        manualPayload: false,
+        debugUi: process.env.CIV_DEBUG_UI === "1"
     };
     for (let index = 0; index < args.length; index++) {
         const arg = args[index];
@@ -422,6 +425,10 @@ function readOptions(args) {
         }
         if (arg === "--minify-payload") {
             options.minifyPayload = true;
+            continue;
+        }
+        if (arg === "--debug-ui") {
+            options.debugUi = true;
             continue;
         }
         if (arg === "--manual-payload") {

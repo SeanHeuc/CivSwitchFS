@@ -8,6 +8,11 @@
     }
     window.__xs_loaded = true;
 
+    // --debug-ui build flag. Normal builds leave the panel at info+; the
+    // debug build shows the debug lines and the overlay's address detail.
+    if (typeof __CIV_DEBUG_UI__ !== "undefined" && __CIV_DEBUG_UI__ === true)
+        globalThis.__AUTOLOADER_DEBUG__ = true;
+
     Sound.volumeSetMaster(0);
 
     document.body.innerHTML='';
@@ -44,7 +49,7 @@
     // never came up, and every later line would be missing too -- this one is
     // the difference between "the payload died at once" and "it ran and the
     // next step failed".
-    log("\u0010:Civ-Autoloader v" + __CIV_VERSION__ + " (build " +
+    log("\u0010:Civ-Autoloader v" + __CIV_VERSION__ + " by sean (build " +
         __CIV_BUILD_UTC__ + ")");
 
     // Paint before the exploit. It runs for seconds as one synchronous ROP

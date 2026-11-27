@@ -1,5 +1,3 @@
-import {installDebugInput} from "../../../../packages/userland/lib/debug-input.mjs";
-
 // Render logs in one styled pre and forward them to persistence when available.
 const MAX_VISIBLE_LOG_LINES = 100;
 let clearCurrentVisualLog = function () {};
@@ -188,7 +186,7 @@ function appendLogRows(output, document, lines, timestamp, compact,
 }
 
 export function installRunInputControls({
-    onStop, onToggleVerbose, onDebugMode
+    onStop, onToggleVerbose
 } = {}) {
     const window = globalThis.window;
     if (!window?.addEventListener) return {dispose() {}};
@@ -200,12 +198,9 @@ export function installRunInputControls({
     };
     let disposed = false;
     let inputTimer = null;
-    let runCallbacks = {onStop, onToggleVerbose, onDebugMode};
+    let runCallbacks = {onStop, onToggleVerbose};
     let controllerPrevious = Object.create(null);
     let lastVerboseToggleAt = 0;
-    // R1 at Load Game selects the debug run. Latch it: the user may release
-    // the button once the panel is up, and the mode must stay on for the run.
-    let debugModeLatched = globalThis.__AUTOLOADER_DEBUG__ === true;
     const engineActionActive = {stop: false};
 
     function consume(event) {
@@ -217,14 +212,6 @@ export function installRunInputControls({
         if (typeof runCallbacks.onStop !== "function") return false;
         consume(event);
         runCallbacks.onStop();
-        return true;
-    }
-
-    function requestDebugMode() {
-        if (debugModeLatched) return true;
-        debugModeLatched = true;
-        if (typeof runCallbacks.onDebugMode === "function")
-            runCallbacks.onDebugMode();
         return true;
     }
 
@@ -346,25 +333,17 @@ export function installRunInputControls({
     }
 
     window.addEventListener("engine-input", onEngineInput, true);
-    // Same R1 debug input as stage one. Non-blocking: the run starts now and
-    // the mode turns on when R1 is seen. The helper prints the debug line.
-    const detachDebugInput = installDebugInput(function () {
-        requestDebugMode();
-    });
-
     inputTimer = setInterval(pollGamepad, 40);
 
     const controls = {
         clearRunActions() {
-            runCallbacks = {onStop: null, onToggleVerbose: null,
-                onDebugMode: null};
+            runCallbacks = {onStop: null, onToggleVerbose: null};
         },
         dispose() {
             if (disposed) return;
             disposed = true;
             if (inputTimer !== null) clearInterval(inputTimer);
             window.removeEventListener("engine-input", onEngineInput, true);
-            detachDebugInput();
         }
     };
     return controls;

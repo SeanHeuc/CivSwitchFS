@@ -159,11 +159,6 @@ export async function run() {
                     ? "Verbose logging enabled (controller Y switches to normal)."
                     : "Normal logging enabled.");
             },
-            onDebugMode() {
-                // The shared debug-input helper already set the flag and
-                // printed the debug line. Keep this callback for the latch.
-                globalThis.__AUTOLOADER_DEBUG__ = true;
-            },
             onStop() {
                 if (runControl.stopRequested) return;
                 runControl.stopRequested = true;
