@@ -1100,6 +1100,81 @@
         }
 
 
+        // The game's WebKit has no Intl and its Date is UTC. The only local
+        // time is time:u; read it once the exploit primitives exist, before the
+        // embedded FS payload starts. The panel re-reads the global on each
+        // stamp, so the lines after this use the console's zone.
+        function probeTimezone() {
+            try {
+                call_rop(sdk_base + 0x14c960n);              // SM Initialize
+                const out = malloc(8), name = malloc(16);
+                write32(out, 0n);
+                write32(name, 0x656d6974n);                  // "time"
+                write32(name + 4n, 0x0000753an);             // ":u\0"
+                call_rop(sdk_base + 0x14cab0n, out, name);   // SM GetService
+                const timeHandle = Number(read32(out)) >>> 0;
+                if (!timeHandle) return;
+                function timeReply(p) {
+                    const t0 = Number(read32(p)) >>> 0;
+                    const t1 = Number(read32(p + 4n)) >>> 0;
+                    let at = 8;
+                    const copies = [], moves = [];
+                    if (t1 >>> 31) {
+                        const sp = Number(read32(p + 8n)) >>> 0;
+                        at = 12;
+                        if (sp & 1) at += 8;
+                        let n = (sp >>> 1) & 15;
+                        for (let i = 0; i < n; i++) {
+                            copies.push(Number(read32(p + BigInt(at))) >>> 0);
+                            at += 4;
+                        }
+                        n = (sp >>> 5) & 15;
+                        for (let i = 0; i < n; i++) {
+                            moves.push(Number(read32(p + BigInt(at))) >>> 0);
+                            at += 4;
+                        }
+                    }
+                    at += (t0 >>> 16 & 15) * 8;
+                    at += ((t0 >>> 20 & 15) + (t0 >>> 24 & 15) +
+                        (t0 >>> 28 & 15)) * 12;
+                    at = (at + 15) & ~15;
+                    return {
+                        p,
+                        result: Number(read32(p + BigInt(at + 8))) >>> 0,
+                        data: at + 16,
+                        copies, moves
+                    };
+                }
+                function timeSend(handle, command, posix) {
+                    const p = malloc(0x1000);
+                    for (let i = 0; i < 0x40; i += 4) write32(p + BigInt(i), 0n);
+                    write32(p, 4n);
+                    write32(p + 4n, posix === undefined ? 8n : 10n);
+                    write32(p + 0x10n, 0x49434653n);
+                    write32(p + 0x18n, BigInt(command));
+                    if (posix !== undefined) {
+                        write32(p + 0x20n, BigInt(posix % 4294967296));
+                        write32(p + 0x24n,
+                            BigInt(Math.floor(posix / 4294967296)));
+                    }
+                    call_rop(sdk_base + 0x14ba90n, BigInt(handle), p, 0x1000n);
+                    return timeReply(p);
+                }
+                const clockReply = timeSend(timeHandle, 0);
+                const tzReply = timeSend(timeHandle, 3);
+                const clock = clockReply.moves[0] || clockReply.copies[0];
+                const tz = tzReply.moves[0] || tzReply.copies[0];
+                if (!clock || !tz) return;
+                const now = timeSend(clock, 0);
+                const posix = Number(read32(now.p + BigInt(now.data))) +
+                    Number(read32(now.p + BigInt(now.data + 4))) * 4294967296;
+                const cal = timeSend(tz, 101, posix);
+                const offset = Number(read32(cal.p + BigInt(cal.data + 0x1C))) | 0;
+                if (cal.result || !offset) return;
+                globalThis.__AUTOLOADER_TZ_OFFSET = offset / 60;
+            } catch (ignored) {}
+        }
+
         function show_dialog(string1, string2) {
             
             const ShowApplicationError_addr = sdk_base + 0x311620n;
@@ -1516,6 +1591,7 @@
                 await log("\u000f:listener dead - rebuilding on port " + PORT);
             }
         }
+        probeTimezone();
         await log("\u000f:CivSwitch 1.0 by Gezine");
         remote_js_loader();        
         
