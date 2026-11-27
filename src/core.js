@@ -104,6 +104,26 @@ export async function run() {
     if (!ui)
         throw new Error("autoloader panel unavailable: cannot report progress");
 
+    // The build's own label, so a log says which payload produced it.
+    await log("CivSwitchFS payload: " +
+        (typeof __CIV_BUILD_PROFILE__ === "string"
+            ? __CIV_BUILD_PROFILE__ : "unlabelled") +
+        ", verbose=" + (VERBOSE_LOGGING ? "on" : "off"));
+
+    // One exploit per game session.
+    //
+    // A completed FS stage hands its elevated fsp-srv handle to kaiHEN and
+    // deliberately leaves it open. A second run in the same process therefore
+    // starts from a heap that has moved: on this console 0x3ad6e0 instead of
+    // 0x3af490, and the canary then never flips -- ten attempts, no result, no
+    // hint why. Refuse instead of pretending to try.
+    if (globalThis.__AUTOLOADER_FS_DONE__ === true) {
+        await log("\u0012:This game session already ran the autoloader. " +
+            "Restart Civ7 before another run: the elevated handle it left " +
+            "open changes the heap the race is calibrated against.");
+        return;
+    }
+
     const defaultTimingConfig = createFspIdentityConfig();
     const experimentMode = defaultTimingConfig.CANARY_BENCH_MODE === true;
 
@@ -455,6 +475,9 @@ async function runTrackedAttempt(usePreReservation = false,
         attemptState.holeAbsentVerified && trackingEnded && nativeMemory.ok);
 
     if (attemptState.promotionRetained) {
+        // From here the elevated handle stays open for kaiHEN; the guard at the
+        // top of run() uses this to refuse a second run in the same process.
+        globalThis.__AUTOLOADER_FS_DONE__ = true;
         const lightCleanupComplete = attemptState.lightCleanupVerified &&
             attemptState.holeCleanupVerified && trackingEnded;
         await log(lightCleanupComplete

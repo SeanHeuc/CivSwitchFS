@@ -20,7 +20,7 @@ const CORE_SHA256_UPSTREAM =
 // it makes a merge or an accidental edit fail at build time instead of shipping
 // a bootstrap nobody reviewed. The error below prints the new value.
 const CORE_SHA256 =
-    "6e98e87d60e534b17d353cbc22774b3d6d49c20a8ad7ef9d8a413ffa2052f0d8";
+    "55f03673b1c73d7189c7cc01f65ea74f88d9455211db8f4bf03626ea53754bdc";
 const TEMPLATE_SHA256 =
     "32fa8a0d6dd0a480d8e541e63ea44c4619bc6f7be4282cfc3cb6a4f6d305dfae";
 const DECODER_SHA256 =
@@ -84,11 +84,10 @@ export async function buildPersistentImage(options = {}) {
         buildPayload({
             debug: debugPayload,
             minifyIdentifiers: minifyPayload,
-            // Manual payload is the development path, so it collects the wave
-            // tables by default; --verbose-payload forces them on for a
-            // release-shaped build.
-            verbose: options.verbosePayload === true ||
-                options.manualPayload === true
+            // Recorded in the payload's first log line, so a transcript says
+            // which build it came from.
+            profile: options.manualPayload === true
+                ? "manual-payload" : "embedded"
         }),
         buildPanelPrelude()
     ]);
@@ -380,8 +379,7 @@ function readOptions(args) {
         showText: false,
         debugPayload: false,
         minifyPayload: false,
-        manualPayload: false,
-        verbosePayload: false
+        manualPayload: false
     };
     for (let index = 0; index < args.length; index++) {
         const arg = args[index];
@@ -395,11 +393,6 @@ function readOptions(args) {
         }
         if (arg === "--minify-payload") {
             options.minifyPayload = true;
-            continue;
-        }
-        if (arg === "--verbose-payload") {
-            // Collect the per-wave tables even in a release-shaped build.
-            options.verbosePayload = true;
             continue;
         }
         if (arg === "--manual-payload") {

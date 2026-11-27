@@ -15,9 +15,12 @@ export const ROOT = path.resolve(
 export const SRC_DIR = path.join(ROOT, "src");
 export const CORE_DIR = path.join(SRC_DIR, "core");
 export const DEFAULT_ENTRY = path.join(SRC_DIR, "core.js");
-// The loader's buffer is the real limit (persist/core.js MAXSIZE). Keep them
-// in step; the cap exists to fail at build time instead of mid-transfer.
-export const MAX_PAYLOAD_BYTES = 768_000;
+// The loader's buffer is the real limit (persist/core.js MAXSIZE, 500 KiB).
+// Keep them in step; the cap exists to fail at build time instead of
+// mid-transfer. Growing either one moves the startup allocation the exploit is
+// calibrated against -- do it as its own change, with a run to confirm.
+export const MAX_PAYLOAD_BYTES = 500_000;
+export const PAYLOAD_WARN_BYTES = 480_000;
 
 // Loader globals that are always available to an injected payload.
 export const CORE_GLOBALS = [
@@ -55,7 +58,7 @@ export async function buildPayload({
     minify = false,
     debug = false,
     minifyIdentifiers = true,
-    verbose = false
+    profile = "unlabelled"
 } = {}) {
     const entryPath = path.resolve(entry);
     const build = minifyBundle => esbuild.build({
@@ -73,7 +76,7 @@ export async function buildPayload({
         logLevel: "warning",
         // config.mjs reads this with a typeof guard, so a bundle built without
         // the define behaves as false.
-        define: {__CIV_VERBOSE_DEFAULT__: verbose ? "true" : "false"}
+        define: {__CIV_BUILD_PROFILE__: JSON.stringify(profile)}
     });
 
     const bindings = [...new Set([
@@ -99,6 +102,11 @@ export async function buildPayload({
     }
 
     const bytes = Buffer.byteLength(payload, "utf8");
+    if (bytes > PAYLOAD_WARN_BYTES && bytes <= MAX_PAYLOAD_BYTES) {
+        console.warn("payload is " + bytes + " of " + MAX_PAYLOAD_BYTES +
+            " bytes; the next feature will not fit without raising the cap " +
+            "and re-verifying the startup allocation");
+    }
     if (bytes > MAX_PAYLOAD_BYTES)
         throw new Error(debug
             ? "unminified debug payload exceeds the 500 KB loader limit"

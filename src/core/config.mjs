@@ -3,12 +3,11 @@
 // only collected when this is on. They go out at debug level, so the panel
 // stays clean and the development channel gets everything.
 //
-// A build input, not a constant: tools/bundle.mjs defines it from
-// --verbose-payload (implied by --manual-payload). A release build should not
-// pay for collecting a few hundred lines per attempt.
-export const VERBOSE_LOGGING =
-    typeof __CIV_VERBOSE_DEFAULT__ !== "undefined" &&
-    __CIV_VERBOSE_DEFAULT__ === true;
+// Deliberately not a build flag. The collection allocates a few hundred strings
+// on the same heap the race is calibrated against, so on/off is a different
+// heap, not a different log level. Every verified run had it on; keep it on
+// everywhere rather than ship an unverified variant.
+export const VERBOSE_LOGGING = true;
 
 export function createFspIdentityConfig() {
   // -- Constants and configuration --------------------------------
