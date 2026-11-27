@@ -45,7 +45,7 @@
     // the difference between "the payload died at once" and "it ran and the
     // next step failed".
     log("\u0010:Civ-Autoloader v" + __CIV_VERSION__ + " (build " +
-        __CIV_BUILD_UTC__ + ") - stage 2");
+        __CIV_BUILD_UTC__ + ")");
 
     // Paint before the exploit. It runs for seconds as one synchronous ROP
     // chain and nothing can repaint until it yields, so without this wait the

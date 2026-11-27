@@ -28,6 +28,13 @@ export function log(message) {
     return globalThis.log(logLine("info", String(message)));
 }
 
+/// Info without the String() dance at every call site. Used by the overlay's
+/// detail lines, which are numerous and none of them a step in progress.
+export function emitInfo(message) {
+    if (!message) return Promise.resolve();
+    return globalThis.log(logLine("info", String(message)));
+}
+
 export async function verboseLog(message) {
     if (!verboseLogging || !message) return;
     await globalThis.log(logLine("debug", String(message)));

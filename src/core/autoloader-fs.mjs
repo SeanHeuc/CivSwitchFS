@@ -2,7 +2,7 @@
 // fsp-srv identity is promoted and before CFS returns.  The first step is a
 // real SD-card check; the kaiHEN native stage will be ported here next.
 import coreRuntime, {waitMs} from "./runtime.mjs";
-import {emitFastStage} from "./logger.mjs";
+import {emitFastStage, emitInfo} from "./logger.mjs";
 import {
     CIV7_SDK_FROM_ROOT_VPTR,
     CIV7_SM_SERVICE_OFFSET,
@@ -28,7 +28,12 @@ const stage = message => {
         if (!PROD_PREFIXES.some(prefix => bare.startsWith(prefix)))
             return Promise.resolve();
     }
-    return emitFastStage(text.startsWith("AUTOLOADER:") ? text : "AUTOLOADER: " + text);
+    // Info, not stage. Most of this module's lines are address-level detail
+    // ("LOOP: mount 1 after=0x..."), and stage paints them yellow as though
+    // each were a step the user is waiting for. The four milestones are
+    // promoted by the copy table, which is where their wording and their bar
+    // positions already live.
+    return emitInfo(text.startsWith("AUTOLOADER:") ? text : "AUTOLOADER: " + text);
 };
 const BUILD_UTC = "utc_time_holder";
 

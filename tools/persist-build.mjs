@@ -20,7 +20,7 @@ const CORE_SHA256_UPSTREAM =
 // it makes a merge or an accidental edit fail at build time instead of shipping
 // a bootstrap nobody reviewed. The error below prints the new value.
 const CORE_SHA256 =
-    "7ea1891163ef3c4301963ac6a43cc72568afc5c3093f18f50b5186a3aca69ebe";
+    "1eb1f889e0f7b3516db44738e484aac989b3e2256eb82e04851d71d190efdbba";
 const TEMPLATE_SHA256 =
     "32fa8a0d6dd0a480d8e541e63ea44c4619bc6f7be4282cfc3cb6a4f6d305dfae";
 const DECODER_SHA256 =

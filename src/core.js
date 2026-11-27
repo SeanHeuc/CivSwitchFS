@@ -801,6 +801,12 @@ async function runPayload(attemptState, runControl = null,
         attemptNumber: runControl?.currentAttempt
     });
 
+    // The schedule that flipped the canary is the one worth starting from on
+    // the next boot. autoloader.mjs writes it into the save after the FS stage;
+    // nothing used to set this, so the record was always empty.
+    if (control?.canaryQualified && control.timingSchedule)
+        globalThis.__AUTOLOADER_WIN_SCHEDULE = control.timingSchedule;
+
     cleanupWorkerStateSafe = control?.workerStateSafe === true;
     attemptState.stoppedByUser = control?.stoppedByUser === true;
     attemptState.positiveAttempts = control?.positiveAttempts || 0;
