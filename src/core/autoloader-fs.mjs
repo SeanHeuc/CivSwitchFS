@@ -3316,7 +3316,7 @@ export function createFsSession(input, ctx) {
             return ro;
         },
         waitMs,
-        keepAlive: extraCommands => runFsBridge(input, ctx, extraCommands),        keepAlive: extraCommands => runFsBridge(input, ctx, extraCommands),
+        keepAlive: extraCommands => runFsBridge(input, ctx, extraCommands),
         allocPage, prepPacket, sendIPC, cmifReply,
         read32, read64, write32, write64, closeHandle,
         openSdCard, ipcListDirectory, ipcGetEntryType, ipcFreeSpace,
