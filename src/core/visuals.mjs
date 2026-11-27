@@ -248,18 +248,6 @@ export function installRunInputControls({
         engineActionActive[action] = !isFinished;
     }
 
-    function handleEngineDebug(event) {
-        if (typeof runCallbacks.onDebugMode !== "function") return;
-        const status = event.detail?.status;
-        const isStart = status === statuses.START ||
-            String(status).toLowerCase() === "start";
-        const isFinished = status === statuses.FINISH ||
-            String(status).toLowerCase() === "finish";
-        if (!isStart && !isFinished && status != null) return;
-        consume(event);
-        if (!isFinished) requestDebugMode();
-    }
-
     function handleEngineToggle(event) {
         if (typeof runCallbacks.onToggleVerbose !== "function") return;
         const status = event.detail?.status;
@@ -270,6 +258,23 @@ export function installRunInputControls({
         if (!isStart && !isFinished && status != null) return;
         consume(event);
         if (!isFinished) requestToggleVerbose();
+    }
+
+    function onNavigateInput(event) {
+        if (disposed) return;
+        const detail = event.detail || {};
+        // R1 is the game's shell "next" navigation (InputNavigationAction
+        // SHELL_NEXT = 64); L1 is "previous". The probe confirmed these names
+        // and that the Gamepad API returns zero pads in this payload.
+        if (detail.name !== "nav-shell-next") return;
+        const status = detail.status;
+        const isStart = status === statuses.START ||
+            status === statuses.HOLD ||
+            String(status).toLowerCase() === "start" ||
+            String(status).toLowerCase() === "hold";
+        if (!isStart) return;
+        consume(event);
+        requestDebugMode();
     }
 
     function onEngineInput(event) {
@@ -304,18 +309,6 @@ export function installRunInputControls({
             return;
         }
 
-        // R1 at Load Game is consumed by the game's menu; the press may not
-        // reach us. Also accept the engine's R1 action name when the user
-        // presses it after the panel appears. The exact name varies, so match
-        // the common spellings.
-        if (name.indexOf("r1") !== -1 ||
-            name.indexOf("shoulder") !== -1 ||
-            name.indexOf("bumper") !== -1 ||
-            name === "rb" || name === "button-r" || name === "gamepad-r" ||
-            name === "shell-action-3" || name === "shell-action-4") {
-            handleEngineDebug(event);
-            return;
-        }
     }
 
     function pollGamepad() {
@@ -354,9 +347,9 @@ export function installRunInputControls({
             return Boolean(pad.buttons[index] && pad.buttons[index].pressed);
         }
 
-        // Standard Gamepad layout: Nintendo B is south (0), Y is west (2),
-        // X is north (3), R1 is the right bumper (5). The Switch Pro
-        // Controller exposes this mapping through the game's gamepad API.
+        // Standard Gamepad layout for the upstream Y/B toggles. The Gamepad
+        // API returns zero pads in the save payload, so R1 is handled through
+        // the game's navigate-input event instead.
         for (const button of [0, 2]) {
             const current = pressed(button);
             if (current && controllerPrevious[button] !== true) {
@@ -365,12 +358,10 @@ export function installRunInputControls({
             }
             controllerPrevious[button] = current;
         }
-        const r1 = pressed(5);
-        if (r1 && controllerPrevious[5] !== true) requestDebugMode();
-        controllerPrevious[5] = r1;
     }
 
     window.addEventListener("engine-input", onEngineInput, true);
+    window.addEventListener("navigate-input", onNavigateInput, true);
 
     inputTimer = setInterval(pollGamepad, 40);
 
@@ -384,6 +375,7 @@ export function installRunInputControls({
             disposed = true;
             if (inputTimer !== null) clearInterval(inputTimer);
             window.removeEventListener("engine-input", onEngineInput, true);
+            window.removeEventListener("navigate-input", onNavigateInput, true);
         }
     };
     return controls;

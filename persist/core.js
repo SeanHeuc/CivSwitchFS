@@ -8,55 +8,6 @@
     }
     window.__xs_loaded = true;
 
-    // R1 at Load Game selects the debug run. The Load Game menu may consume
-    // the press before this payload starts, so the intended gesture is to tap
-    // R1 repeatedly until the panel appears. The game's own engine-input events
-    // are attached here, before the panel, and the gamepad poll runs for a
-    // short window; the later handlers catch a press after the panel too.
-    function isDebugInput(name) {
-        name = String(name || "").toLowerCase();
-        return name.indexOf("r1") !== -1 ||
-            name.indexOf("shoulder") !== -1 ||
-            name.indexOf("bumper") !== -1 ||
-            name === "rb" || name === "button-r" || name === "gamepad-r" ||
-            name === "shell-action-3" || name === "shell-action-4";
-    }
-    try {
-        globalThis.window.addEventListener("engine-input", function (event) {
-            const name = event && event.detail && event.detail.name;
-            if (!isDebugInput(name) || globalThis.__AUTOLOADER_DEBUG__ === true)
-                return;
-            globalThis.__AUTOLOADER_DEBUG__ = true;
-            try {
-                if (typeof globalThis.log === "function")
-                    globalThis.log("\u000f:Debug mode: R1 pressed.");
-            } catch (ignored) {}
-        }, true);
-    } catch (ignored) {}
-    try {
-        const deadline = Date.now() + 500;
-        while (Date.now() < deadline) {
-            const pads = globalThis.navigator &&
-                globalThis.navigator.getGamepads
-                ? globalThis.navigator.getGamepads() : [];
-            let pressed = false;
-            for (const pad of pads) {
-                if (pad && pad.buttons && pad.buttons[5] &&
-                    pad.buttons[5].pressed) {
-                    pressed = true;
-                    break;
-                }
-            }
-            if (pressed) {
-                globalThis.__AUTOLOADER_DEBUG__ = true;
-                break;
-            }
-            await new Promise(function (resolve) {
-                setTimeout(resolve, 40);
-            });
-        }
-    } catch (ignored) {}
-
     Sound.volumeSetMaster(0);
 
     document.body.innerHTML='';
@@ -95,8 +46,6 @@
     // next step failed".
     log("\u0010:Civ-Autoloader v" + __CIV_VERSION__ + " (build " +
         __CIV_BUILD_UTC__ + ")");
-    if (globalThis.__AUTOLOADER_DEBUG__ === true)
-        log("\u000f:Debug mode: R1 held at Load Game; verbose detail is shown.");
 
     // Paint before the exploit. It runs for seconds as one synchronous ROP
     // chain and nothing can repaint until it yields, so without this wait the

@@ -165,7 +165,7 @@ export async function run() {
                 // (that stays on for the heap), only how much of it is shown.
                 globalThis.__AUTOLOADER_DEBUG__ = true;
                 queueVerbosityMessage(
-                    "Debug mode: R1 held at Load Game; overlay detail is shown.");
+                    "Debug mode: R1 (nav-shell-next) pressed; overlay detail is shown.");
             },
             onStop() {
                 if (runControl.stopRequested) return;
