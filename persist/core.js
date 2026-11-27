@@ -8,19 +8,32 @@
     }
     window.__xs_loaded = true;
 
-    // R1 at Load Game selects the debug run. Read it before the panel replaces
-    // the game's UI: once the panel is up the button may already be released.
-    // The game exposes the controller through the standard gamepad API; R1 is
-    // button 5. If the API is unavailable the flag stays false.
+    // R1 at Load Game selects the debug run. The Load Game menu may consume
+    // the press before this payload starts, so the intended gesture is to tap
+    // R1 repeatedly until the panel appears. Poll a short window before the
+    // panel replaces the game's UI; the gamepad and engine-input handlers catch
+    // a press after the panel too. R1 is standard gamepad button 5.
     try {
-        const pads = globalThis.navigator && globalThis.navigator.getGamepads
-            ? globalThis.navigator.getGamepads() : [];
-        for (const pad of pads) {
-            if (pad && pad.buttons && pad.buttons[5] &&
-                pad.buttons[5].pressed) {
+        const deadline = Date.now() + 500;
+        while (Date.now() < deadline) {
+            const pads = globalThis.navigator &&
+                globalThis.navigator.getGamepads
+                ? globalThis.navigator.getGamepads() : [];
+            let pressed = false;
+            for (const pad of pads) {
+                if (pad && pad.buttons && pad.buttons[5] &&
+                    pad.buttons[5].pressed) {
+                    pressed = true;
+                    break;
+                }
+            }
+            if (pressed) {
                 globalThis.__AUTOLOADER_DEBUG__ = true;
                 break;
             }
+            await new Promise(function (resolve) {
+                setTimeout(resolve, 40);
+            });
         }
     } catch (ignored) {}
 
