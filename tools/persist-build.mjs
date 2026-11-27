@@ -20,7 +20,7 @@ const CORE_SHA256_UPSTREAM =
 // it makes a merge or an accidental edit fail at build time instead of shipping
 // a bootstrap nobody reviewed. The error below prints the new value.
 const CORE_SHA256 =
-    "55f03673b1c73d7189c7cc01f65ea74f88d9455211db8f4bf03626ea53754bdc";
+    "b004ccd7da2ce0520d00429826c5329639bdfe3e1729ff884153a3adc0991b08";
 const TEMPLATE_SHA256 =
     "32fa8a0d6dd0a480d8e541e63ea44c4619bc6f7be4282cfc3cb6a4f6d305dfae";
 const DECODER_SHA256 =
@@ -79,6 +79,9 @@ export async function buildPersistentImage(options = {}) {
 
     const decoderMatch = decoderSource.match(/const DECODER = `([\s\S]*?)`;/);
     if (!decoderMatch) throw new Error("Stage decoder not found");
+    // Declared here: it is injected into the standalone before the panel, and
+    // used again below to build the save stage.
+    const decoder = decoderMatch[1];
 
     const [payload, panelPrelude] = await Promise.all([
         buildPayload({
@@ -91,7 +94,7 @@ export async function buildPersistentImage(options = {}) {
         }),
         buildPanelPrelude()
     ]);
-    const visualCore = injectPersistedVisuals(core, panelPrelude);
+    const visualCore = injectPersistedVisuals(core, panelPrelude, decoder);
     // The panel is what stage two draws. Two separate ways this has failed:
     // the prelude missing entirely, and the prelude landing *below* the calls
     // that use it (the file is minified in place, so the order is the anchor's
@@ -131,7 +134,6 @@ export async function buildPersistentImage(options = {}) {
     if (inflateRawSync(compressed).toString("ascii") !== standalone)
         throw new Error("Stage compression round-trip failed");
 
-    const decoder = decoderMatch[1];
     const encoded = compressed.toString("base64");
     const decodeExpression = "str(inflate(B64(" + JSON.stringify(encoded) + ")))";
     const stage =
@@ -333,9 +335,13 @@ async function buildPanelPrelude() {
     return result.outputFiles[0].text + "\n" + names.join("\n") + "\n";
 }
 
-function injectPersistedVisuals(core, panelPrelude) {
+function injectPersistedVisuals(core, panelPrelude, decoder) {
     if (core.split(PANEL_ANCHOR).length !== 2)
         throw new Error("Bootstrap CivSwitch non reconnu: visual anchor ambiguous");
+
+    // The same inflate/str the save stage is built with. The loader needs it
+    // to expand a compressed payload: deflateRaw takes the 358 KiB payload to
+    // 117 KiB, and the transfer size is what the startup buffer has to hold.
 
     // Only the autoloader's panel is injected.
     //
@@ -345,7 +351,7 @@ function injectPersistedVisuals(core, panelPrelude) {
     // path, and persist/core.js throws rather than falling back to anything.
     return core.replace(
         PANEL_ANCHOR,
-        panelPrelude + "\n" + PANEL_ANCHOR
+        decoder + "\n" + panelPrelude + "\n" + PANEL_ANCHOR
     );
 }
 
@@ -378,7 +384,10 @@ function readOptions(args) {
     const options = {
         showText: false,
         debugPayload: false,
-        minifyPayload: false,
+        // Identifier minification is a packaging step, not an edit: the
+        // sources keep their names. It costs 26% of the payload, so it is on by
+        // default; --keep-names is for reading a stack trace.
+        minifyPayload: true,
         manualPayload: false
     };
     for (let index = 0; index < args.length; index++) {
@@ -389,6 +398,10 @@ function readOptions(args) {
         }
         if (arg === "--debug-payload") {
             options.debugPayload = true;
+            continue;
+        }
+        if (arg === "--keep-names") {
+            options.minifyPayload = false;
             continue;
         }
         if (arg === "--minify-payload") {
