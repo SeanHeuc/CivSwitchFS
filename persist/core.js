@@ -44,7 +44,18 @@
     // never came up, and every later line would be missing too -- this one is
     // the difference between "the payload died at once" and "it ran and the
     // next step failed".
-    log("\u0010:Autoloader ready (stage 2).");
+    log("\u0010:Civ-Autoloader v" + __CIV_VERSION__ + " (build " +
+        __CIV_BUILD_UTC__ + ") - stage 2");
+
+    // Paint before the exploit. It runs for seconds as one synchronous ROP
+    // chain and nothing can repaint until it yields, so without this wait the
+    // screen keeps the game's own frame -- the leader portrait -- while our
+    // panel already exists underneath.
+    await new Promise(function (resolve) {
+        const raf = globalThis.requestAnimationFrame;
+        if (raf) raf(function () { setTimeout(resolve, 0); });
+        else setTimeout(resolve, 0);
+    });
 
     function sleep(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));

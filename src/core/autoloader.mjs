@@ -8,7 +8,7 @@ import {createKaihen} from "./autoloader-kaihen.mjs";
 import {emitFastStage} from "./logger.mjs";
 import {storeRecordedSchedule} from "./timing-slot.mjs";
 
-const BUILD_UTC = "2026-11-15T14:53:49Z";
+
 
 const CONFIG = {
     modules: ["fs", "kaihen"],
@@ -23,7 +23,6 @@ const CONFIG = {
 export async function run(input) {
     const dev = CONFIG.devMode || globalThis.__CIVSWITCH_DEV__ === true;
     if (dev) globalThis.__AUTOLOADER_DEV__ = true;
-    await emitFastStage("AUTOLOADER: BUILD: " + BUILD_UTC);
     // Stage 1: CFS (FS elevation, gate and PM/FS handles).
     const fs = await runFs(input);
     // FS success is the milestone the timing record exists for: store the

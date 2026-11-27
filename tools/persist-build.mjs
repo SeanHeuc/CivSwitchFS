@@ -20,7 +20,7 @@ const CORE_SHA256_UPSTREAM =
 // it makes a merge or an accidental edit fail at build time instead of shipping
 // a bootstrap nobody reviewed. The error below prints the new value.
 const CORE_SHA256 =
-    "b004ccd7da2ce0520d00429826c5329639bdfe3e1729ff884153a3adc0991b08";
+    "7ea1891163ef3c4301963ac6a43cc72568afc5c3093f18f50b5186a3aca69ebe";
 const TEMPLATE_SHA256 =
     "32fa8a0d6dd0a480d8e541e63ea44c4619bc6f7be4282cfc3cb6a4f6d305dfae";
 const DECODER_SHA256 =
@@ -82,6 +82,16 @@ export async function buildPersistentImage(options = {}) {
     // Declared here: it is injected into the standalone before the panel, and
     // used again below to build the save stage.
     const decoder = decoderMatch[1];
+    // The standalone is the first thing stage two runs, so it carries the
+    // banner: version from packages/userland/version.json (one source for both
+    // stages), stamp from the firmware build so both stages agree.
+    const versionMeta = JSON.parse(await readFile(
+        path.join(USERLAND_LIB, "..", "version.json"), "utf8"));
+    const buildStamp = (process.env.CIV_BUILD_UTC || new Date().toISOString())
+        .replace(/\.\d+Z$/, "Z");
+    const identity =
+        "var __CIV_VERSION__ = " + JSON.stringify(versionMeta.version) + ";\n" +
+        "var __CIV_BUILD_UTC__ = " + JSON.stringify(buildStamp) + ";\n";
 
     const [payload, panelPrelude] = await Promise.all([
         buildPayload({
@@ -94,7 +104,8 @@ export async function buildPersistentImage(options = {}) {
         }),
         buildPanelPrelude()
     ]);
-    const visualCore = injectPersistedVisuals(core, panelPrelude, decoder);
+    const visualCore = injectPersistedVisuals(core, panelPrelude,
+        identity + decoder);
     // The panel is what stage two draws. Two separate ways this has failed:
     // the prelude missing entirely, and the prelude landing *below* the calls
     // that use it (the file is minified in place, so the order is the anchor's
