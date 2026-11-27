@@ -155,6 +155,11 @@ export async function run() {
             onToggleVerbose() {
                 const enabled = !isVerboseLogging();
                 setVerboseLogging(enabled);
+                // Turning verbose on is also the runtime debug switch: show the
+                // debug lines on the panel, not only on the development channel.
+                // With the default verbose=on, Y twice is the fallback when the
+                // Load Game R1 press cannot be seen by the payload.
+                if (enabled) globalThis.__AUTOLOADER_DEBUG__ = true;
                 queueVerbosityMessage(enabled
                     ? "Verbose logging enabled (controller Y switches to normal)."
                     : "Normal logging enabled.");

@@ -218,6 +218,14 @@ export function installRunInputControls({
         return true;
     }
 
+    function requestDebugMode() {
+        if (debugModeLatched) return true;
+        debugModeLatched = true;
+        if (typeof runCallbacks.onDebugMode === "function")
+            runCallbacks.onDebugMode();
+        return true;
+    }
+
     function requestToggleVerbose() {
         if (typeof runCallbacks.onToggleVerbose !== "function") return false;
         const now = Date.now();
@@ -238,6 +246,18 @@ export function installRunInputControls({
             requestStop(event);
         }
         engineActionActive[action] = !isFinished;
+    }
+
+    function handleEngineDebug(event) {
+        if (typeof runCallbacks.onDebugMode !== "function") return;
+        const status = event.detail?.status;
+        const isStart = status === statuses.START ||
+            String(status).toLowerCase() === "start";
+        const isFinished = status === statuses.FINISH ||
+            String(status).toLowerCase() === "finish";
+        if (!isStart && !isFinished && status != null) return;
+        consume(event);
+        if (!isFinished) requestDebugMode();
     }
 
     function handleEngineToggle(event) {
@@ -281,6 +301,19 @@ export function installRunInputControls({
         if (name === "shell-action-2" || name === "shell-action-y" ||
             name === "button-y" || name === "gamepad-y" || name === "y") {
             handleEngineToggle(event);
+            return;
+        }
+
+        // R1 at Load Game is consumed by the game's menu; the press may not
+        // reach us. Also accept the engine's R1 action name when the user
+        // presses it after the panel appears. The exact name varies, so match
+        // the common spellings.
+        if (name.indexOf("r1") !== -1 ||
+            name.indexOf("rightshoulder") !== -1 ||
+            name.indexOf("right-shoulder") !== -1 ||
+            name === "rb" || name === "rightbumper" ||
+            name === "bumper-right") {
+            handleEngineDebug(event);
             return;
         }
     }
@@ -333,11 +366,7 @@ export function installRunInputControls({
             controllerPrevious[button] = current;
         }
         const r1 = pressed(5);
-        if (r1 && controllerPrevious[5] !== true && !debugModeLatched) {
-            debugModeLatched = true;
-            if (typeof runCallbacks.onDebugMode === "function")
-                runCallbacks.onDebugMode();
-        }
+        if (r1 && controllerPrevious[5] !== true) requestDebugMode();
         controllerPrevious[5] = r1;
     }
 
