@@ -6,6 +6,9 @@
 
 import coreRuntime, {waitMs} from "./core/runtime.mjs";
 import {createFspIdentityConfig, VERBOSE_LOGGING} from "./core/config.mjs";
+// The winning schedule from a previous run, recorded in the save. A merge
+// dropped this hook once: the record was written and never read.
+import {loadRecordedSchedule} from "./core/timing-slot.mjs";
 import {
   borrowRawThreadScheduling,
   openFspSessions,
@@ -171,6 +174,19 @@ export async function run() {
             roleDelays: defaultTimingConfig.roleDelays.slice(),
             guardDelays: defaultTimingConfig.guardDelays.slice()
         };
+        // Start from the schedule that won last time, when the save carries
+        // one. Missing or invalid records leave the built-in table in place.
+        try {
+            const recorded = await loadRecordedSchedule();
+            if (recorded && recorded.schedule) {
+                timingSchedule = {
+                    roleDelays: recorded.schedule.roleDelays.slice(),
+                    guardDelays: recorded.schedule.guardDelays.slice()
+                };
+                await log("TIMING: recorded schedule loaded (win " +
+                    recorded.wins + "); starting from it.");
+            }
+        } catch (ignored) {}
         let usePreReservation = false;
         let preReservationFallbackUsed = false;
 
