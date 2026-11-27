@@ -8,7 +8,7 @@
     "build": "node tools/build.mjs",
     "persist": "node tools/persist.mjs",
     "send": "node tools/send.mjs",
-    "check": "npm run lint && node tools/check.mjs",
+    "check": "npm run lint && npm run format:check && node tools/check.mjs",
     "example:user-storage": "node tools/send.mjs --entry examples/user-storage.mjs",
     "lint": "node tools/lint-globals.mjs --check && oxlint --deny-warnings && node tools/lint-predicates.mjs",
     "lint:fix": "oxlint --fix && npm run format",
