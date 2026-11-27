@@ -128,8 +128,11 @@ window.__cfsCreateSaveFS = function (c) {
         return pointer;
     }
     var callSeq = 0;
+    // Per-call tracing: one line per FS call, 40 of them for a save write.
+    // Debug level, so it reaches the serial relay and not the panel. The
+    // milestones the panel shows are the STEP lines in installer.js.
     function note(text) {
-        if (typeof log === 'function') log('\u000f:' + text);
+        if (typeof log === 'function') log('\u000e:' + text);
     }
     function call(name, args) {
         if (disposed) throw new Error('FS closed');
