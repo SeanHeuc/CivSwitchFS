@@ -203,7 +203,7 @@ export function installRunInputControls({
     let lastVerboseToggleAt = 0;
     // R1 at Load Game selects the debug run. Latch it: the user may release
     // the button once the panel is up, and the mode must stay on for the run.
-    let debugModeLatched = false;
+    let debugModeLatched = globalThis.__AUTOLOADER_DEBUG__ === true;
     const engineActionActive = {stop: false};
 
     function consume(event) {

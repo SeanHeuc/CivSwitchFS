@@ -205,11 +205,8 @@ export async function run() {
         // "======" after the panel collapsed newlines, and read as noise.
         await log("CivSwitchFS (no RPC) by Nerisma. Thanks to Slapah, " +
             "Pepsipu, Kurumuz and Alula.");
-        await log(isVerboseLogging()
-            ? "Verbose logging is on (controller Y toggles the mode)."
-            : "Normal logging is on (controller Y enables verbose summaries).");
-        if (globalThis.__AUTOLOADER_DEBUG__ === true)
-            await log("Debug mode: R1 held at Load Game.");
+        // No startup verbosity banner. Debug mode is announced by the
+        // stage-two payload itself; Y still toggles verbose emission at runtime.
         await log("Using " + timingSource + ".");
         for (let attempt = 1; attempt <= attemptLimit; attempt++) {
             if (runControl.stopRequested) return;

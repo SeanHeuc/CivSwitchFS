@@ -8,6 +8,22 @@
     }
     window.__xs_loaded = true;
 
+    // R1 at Load Game selects the debug run. Read it before the panel replaces
+    // the game's UI: once the panel is up the button may already be released.
+    // The game exposes the controller through the standard gamepad API; R1 is
+    // button 5. If the API is unavailable the flag stays false.
+    try {
+        const pads = globalThis.navigator && globalThis.navigator.getGamepads
+            ? globalThis.navigator.getGamepads() : [];
+        for (const pad of pads) {
+            if (pad && pad.buttons && pad.buttons[5] &&
+                pad.buttons[5].pressed) {
+                globalThis.__AUTOLOADER_DEBUG__ = true;
+                break;
+            }
+        }
+    } catch (ignored) {}
+
     Sound.volumeSetMaster(0);
 
     document.body.innerHTML='';
@@ -46,6 +62,8 @@
     // next step failed".
     log("\u0010:Civ-Autoloader v" + __CIV_VERSION__ + " (build " +
         __CIV_BUILD_UTC__ + ")");
+    if (globalThis.__AUTOLOADER_DEBUG__ === true)
+        log("\u000f:Debug mode: R1 held at Load Game; verbose detail is shown.");
 
     // Paint before the exploit. It runs for seconds as one synchronous ROP
     // chain and nothing can repaint until it yields, so without this wait the
