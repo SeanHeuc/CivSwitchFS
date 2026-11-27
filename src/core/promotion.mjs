@@ -749,8 +749,6 @@ export async function runPromotionAndUserStorageProbe(input) {
             field.expectedPromotedBytes = field.beforeBytes.slice();
             AnalysisBytes.writeU64LE(field.expectedPromotedBytes,
                                      field.pidOffset, 1n);
-            field.writeAttempted = false;
-            field.writeResult = null;
         }
 
         // -- Phase 2: Retained endpoint installation -------------------------
@@ -783,22 +781,12 @@ export async function runPromotionAndUserStorageProbe(input) {
                 throw new Error(target.name + " changed before its PID write");
             }
 
-            target.writeAttempted = true;
             await retainedWriteMemory(pidAddress, u64Bytes(1n),
                                       "retained PID write " + target.name);
-            target.writeResult = {transport: 0, error: 0,
-                storageOffset: retainedEndpoint.dataOffset};
             var after = await readObject(target,
                                          "after " + target.name + " write");
             var exactPromoted = AnalysisBytes.equal(after,
                                                     target.expectedPromotedBytes);
-            var changedOffsets = [];
-            for (var di = 0; di < after.length && changedOffsets.length < 8;
-                di++) {
-                if (after[di] !== target.beforeBytes[di]) {
-                    changedOffsets.push("0x" + di.toString(16));
-                }
-            }
 
             if (!exactPromoted) {
                 throw new Error(target.name + " write did not produce the exact expected object");

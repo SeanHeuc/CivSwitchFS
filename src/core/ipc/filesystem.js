@@ -43,27 +43,6 @@ function ipcGetEntryType(handle, path) {
     return { error: 0, type: Number(read32(buf + BigInt(reply.data))) >>> 0 };
 }
 
-function ipcGetEntryTypeChecked(handle, path) {
-    const pathBuf = allocPage(0x1000);
-    const buf = allocPage(0x2000);
-    writeStr(pathBuf, path);
-    prepPacket(buf, (4 | (1 << 16)) >>> 0, 8, []);
-    writeXDesc(buf, 8, pathBuf, path.length + 1);
-    write32(buf + 0x10n, 0x49434653n);
-    write32(buf + 0x18n, 7n);
-    const transport = Number(sendIPC(handle, buf)) >>> 0;
-
-    if (transport !== 0) {
-        return {transport, result: null, type: -1};
-    }
-
-    const reply = cmifReply(buf);
-    return {transport, result: reply.result,
-        type: reply.result === 0
-            ? Number(read32(buf + BigInt(reply.data))) >>> 0
-            : -1};
-}
-
 // OpenDirectory (cmd 9) + ReadDirectory (IDirectory cmd 0).
 // Lists contents without opening files and returns {name, type, size} entries.
 // mode: 1=dirs only, 2=files only, 3=both

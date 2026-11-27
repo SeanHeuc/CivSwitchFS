@@ -387,7 +387,6 @@ async function runTrackedAttempt(usePreReservation = false,
         workerStateSafe: true,
         workersQuiesced: true,
         safeToRetry: false,
-        cleanupSummary: "no cleanup record",
         memoryCleanupVerified: false,
         nativeMemory: null,
         promotionRetained: false,
@@ -395,7 +394,6 @@ async function runTrackedAttempt(usePreReservation = false,
         holeCleanupHandle: 0,
         holeAbsentVerified: false,
         holeCleanupVerified: false,
-        holeCleanupDeferred: false,
         primaryCleanupAttempted: false,
         primaryCommitVerified: false,
         primaryScratchCleanupVerified: false,
@@ -1377,8 +1375,6 @@ async function runPayload(attemptState, runControl = null,
             attemptState.primaryHandlesClosed = Boolean(lightCleanup.attempted === true &&
             lightCleanup.handlesClosed === lightCleanup.expectedHandles &&
             (lightCleanup.closeErrors || []).length === 0);
-            attemptState.cleanupSummary =
-                "fspSrv and candidate storage intentionally retained";
             cleanupWorkerStateSafe = lightCleanup.workerStateSafe;
             await verboseLog(formatCleanupResult(lightCleanup,
                                                  lightCleanup.workerStateSafe));
@@ -1566,9 +1562,6 @@ function recordCleanupState(attemptState, result, workerStateSafe,
         cleanup?.cleanupVerified === true && attemptState.workerStateSafe);
 
     attemptState.safeToRetry = false;
-    attemptState.cleanupSummary = attemptState.cleanupVerified
-        ? "cache state verified safe, save scratch deleted and committed, all handles closed"
-        : "cleanup not fully verified";
 }
 
 
@@ -1616,7 +1609,6 @@ async function runHoleCleanupHandler(attemptState) {
     if (cacheRetirementUnverified) {
         attemptState.holeAbsentVerified = false;
         attemptState.holeCleanupVerified = false;
-        attemptState.holeCleanupDeferred = true;
         attemptState.safeToRetry = false;
         await log("Candidate cache retirement is unverified. " + "Skipped /hole cleanup; hard reboot required.");
         await verboseLog("HOLE FALLBACK: skipped before filesystem IPC; " + "the fallback save handle is left untouched until reboot.");
@@ -1730,8 +1722,6 @@ async function runHoleCleanupHandler(attemptState) {
 
     if (isFallbackHoleCleanupComplete(attemptState)) {
         attemptState.cleanupVerified = true;
-        attemptState.cleanupSummary =
-            "fallback /hole cleanup verified; " + "endpoint retired and all primary handles closed";
     }
 
     let initialText;

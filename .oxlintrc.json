@@ -103,7 +103,6 @@
         "ipcFileInvalidate": "writable",
         "ipcFreeSpace": "writable",
         "ipcGetEntryType": "writable",
-        "ipcGetEntryTypeChecked": "writable",
         "ipcGetFileSizeChecked": "writable",
         "ipcListDirectory": "writable",
         "ipcOpenFile": "writable",

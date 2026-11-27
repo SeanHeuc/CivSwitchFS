@@ -434,7 +434,7 @@ export async function runControlWaveLoop({
 
     return {ok: true, canaryQualified, dirtyWriteBuf, dirtyWritePkt,
         pinFirstWaveQualified, pinHandle, wavesJoined, wavesStarted,
-        workerStateSafe, campaignState, controlsQualified, nextProfile,
+        workerStateSafe, campaignState, controlsQualified,
         stoppedByUser,
         workflowStopReason,
         profileCounts,
