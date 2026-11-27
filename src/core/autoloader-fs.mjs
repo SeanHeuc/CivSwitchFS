@@ -24,7 +24,9 @@ const stage = message => {
     const text = String(message);
     const bare = text.startsWith("AUTOLOADER: ")
         ? text.slice("AUTOLOADER: ".length) : text;
-    if (!DEV_MODE() &&
+    // Normal runs keep only the milestones and errors. The R1 debug run shows
+    // the address-level detail too; it is the point of the mode.
+    if (!DEV_MODE() && globalThis.__AUTOLOADER_DEBUG__ !== true &&
         !PROD_PREFIXES.some(prefix => bare.startsWith(prefix)))
         return Promise.resolve();
     // Info, not stage. Most of this module's lines are address-level detail

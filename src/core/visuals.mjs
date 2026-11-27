@@ -186,7 +186,7 @@ function appendLogRows(output, document, lines, timestamp, compact,
 }
 
 export function installRunInputControls({
-    onStop, onToggleVerbose
+    onStop, onToggleVerbose, onDebugMode
 } = {}) {
     const window = globalThis.window;
     if (!window?.addEventListener) return {dispose() {}};
@@ -198,9 +198,12 @@ export function installRunInputControls({
     };
     let disposed = false;
     let inputTimer = null;
-    let runCallbacks = {onStop, onToggleVerbose};
+    let runCallbacks = {onStop, onToggleVerbose, onDebugMode};
     let controllerPrevious = Object.create(null);
     let lastVerboseToggleAt = 0;
+    // R1 at Load Game selects the debug run. Latch it: the user may release
+    // the button once the panel is up, and the mode must stay on for the run.
+    let debugModeLatched = false;
     const engineActionActive = {stop: false};
 
     function consume(event) {
@@ -318,7 +321,9 @@ export function installRunInputControls({
             return Boolean(pad.buttons[index] && pad.buttons[index].pressed);
         }
 
-        // Standard Gamepad layout: Nintendo B is south (0), Y is west (2), X is north (3).
+        // Standard Gamepad layout: Nintendo B is south (0), Y is west (2),
+        // X is north (3), R1 is the right bumper (5). The Switch Pro
+        // Controller exposes this mapping through the game's gamepad API.
         for (const button of [0, 2]) {
             const current = pressed(button);
             if (current && controllerPrevious[button] !== true) {
@@ -327,6 +332,13 @@ export function installRunInputControls({
             }
             controllerPrevious[button] = current;
         }
+        const r1 = pressed(5);
+        if (r1 && controllerPrevious[5] !== true && !debugModeLatched) {
+            debugModeLatched = true;
+            if (typeof runCallbacks.onDebugMode === "function")
+                runCallbacks.onDebugMode();
+        }
+        controllerPrevious[5] = r1;
     }
 
     window.addEventListener("engine-input", onEngineInput, true);
@@ -335,7 +347,8 @@ export function installRunInputControls({
 
     const controls = {
         clearRunActions() {
-            runCallbacks = {onStop: null, onToggleVerbose: null};
+            runCallbacks = {onStop: null, onToggleVerbose: null,
+                onDebugMode: null};
         },
         dispose() {
             if (disposed) return;

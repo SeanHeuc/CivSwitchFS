@@ -159,6 +159,14 @@ export async function run() {
                     ? "Verbose logging enabled (controller Y switches to normal)."
                     : "Normal logging enabled.");
             },
+            onDebugMode() {
+                // Holding R1 while choosing Load Game is the opt-in debug
+                // run. It does not change the verified verbose collection
+                // (that stays on for the heap), only how much of it is shown.
+                globalThis.__AUTOLOADER_DEBUG__ = true;
+                queueVerbosityMessage(
+                    "Debug mode: R1 held at Load Game; overlay detail is shown.");
+            },
             onStop() {
                 if (runControl.stopRequested) return;
                 runControl.stopRequested = true;
@@ -193,14 +201,15 @@ export async function run() {
         let usePreReservation = false;
         let preReservationFallbackUsed = false;
 
-        await log(
-            "==========================\n" +
-            "CivSwitchFS (no RPC) by Nerisma\n" +
-            "Thanks to Slapah, Pepsipu, Kurumuz and Alula\n" +
-            "==========================");
+        // One clean line. The old four-line banner became a single line of
+        // "======" after the panel collapsed newlines, and read as noise.
+        await log("CivSwitchFS (no RPC) by Nerisma. Thanks to Slapah, " +
+            "Pepsipu, Kurumuz and Alula.");
         await log(isVerboseLogging()
             ? "Verbose logging is on (controller Y toggles the mode)."
             : "Normal logging is on (controller Y enables verbose summaries).");
+        if (globalThis.__AUTOLOADER_DEBUG__ === true)
+            await log("Debug mode: R1 held at Load Game.");
         await log("Using " + timingSource + ".");
         for (let attempt = 1; attempt <= attemptLimit; attempt++) {
             if (runControl.stopRequested) return;
