@@ -5,7 +5,7 @@
 // consumes its facade for SD/bootstrap/ldr:ro/HEN work.
 import {runFs} from "./autoloader-fs.mjs";
 import {createKaihen} from "./autoloader-kaihen.mjs";
-import {emitFastStage} from "./logger.mjs";
+import {emitError, emitInfo, emitOk} from "./logger.mjs";
 import {storeRecordedSchedule} from "./timing-slot.mjs";
 
 
@@ -33,7 +33,7 @@ export async function run(input) {
         const winSchedule = globalThis.__AUTOLOADER_WIN_SCHEDULE;
         if (winSchedule) {
             const stored = await storeRecordedSchedule(winSchedule);
-            await emitFastStage(stored
+            await emitInfo(stored
                 ? "AUTOLOADER: TIMING: winning schedule recorded for the next boot"
                 : "AUTOLOADER: TIMING: schedule record skipped (save not writable)");
         }
@@ -47,21 +47,21 @@ export async function run(input) {
         await kaihen.prepare();
         prepared = true;
     } catch (error) {
-        await emitFastStage("AUTOLOADER: kaiHEN prepare failed: " +
+        await emitError("AUTOLOADER: kaiHEN prepare failed: " +
             (error && error.message ? error.message : error));
     }
     if (prepared && CONFIG.modules.includes("kaihen") &&
         CONFIG.kaihenAuto && !dev) {
         try {
             await kaihen.boot();
-            await emitFastStage("AUTOLOADER: HEN: boot sequence complete");
-            await emitFastStage("AUTOLOADER: kaiHEN installation complete. You can close Civ7 now.");
+            await emitOk("AUTOLOADER: HEN: boot sequence complete");
+            await emitOk("AUTOLOADER: kaiHEN installation complete. You can close Civ7 now.");
         } catch (error) {
-            await emitFastStage("AUTOLOADER: HEN: auto failed: " +
+            await emitError("AUTOLOADER: HEN: auto failed: " +
                 (error && error.message ? error.message : error));
         }
     } else if (dev) {
-        await emitFastStage("AUTOLOADER: dev mode; kaiHEN boot skipped");
+        await emitInfo("AUTOLOADER: dev mode; kaiHEN boot skipped");
     }
     // This function is the promotion payload's `onElevated` callback, which
     // runs at Phase 6 -- before the payload restores or retains the promoted

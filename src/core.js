@@ -174,6 +174,7 @@ export async function run() {
             roleDelays: defaultTimingConfig.roleDelays.slice(),
             guardDelays: defaultTimingConfig.guardDelays.slice()
         };
+        let timingSource = "the built-in race timing schedule";
         // Start from the schedule that won last time, when the save carries
         // one. Missing or invalid records leave the built-in table in place.
         try {
@@ -183,6 +184,8 @@ export async function run() {
                     roleDelays: recorded.schedule.roleDelays.slice(),
                     guardDelays: recorded.schedule.guardDelays.slice()
                 };
+                timingSource = "the recorded race timing schedule (win " +
+                    recorded.wins + ")";
                 await log("TIMING: recorded schedule loaded (win " +
                     recorded.wins + "); starting from it.");
             }
@@ -198,7 +201,7 @@ export async function run() {
         await log(isVerboseLogging()
             ? "Verbose logging is on (controller Y toggles the mode)."
             : "Normal logging is on (controller Y enables verbose summaries).");
-        await log("Using the built-in race timing schedule.");
+        await log("Using " + timingSource + ".");
         for (let attempt = 1; attempt <= attemptLimit; attempt++) {
             if (runControl.stopRequested) return;
             await log("======== ATTEMPT " + attempt + " ========");
@@ -818,10 +821,15 @@ async function runPayload(attemptState, runControl = null,
     });
 
     // The schedule that flipped the canary is the one worth starting from on
-    // the next boot. autoloader.mjs writes it into the save after the FS stage;
-    // nothing used to set this, so the record was always empty.
-    if (control?.canaryQualified && control.timingSchedule)
-        globalThis.__AUTOLOADER_WIN_SCHEDULE = control.timingSchedule;
+    // the next boot. It is the one this attempt ran with (applied to config by
+    // runPayload), not control.timingSchedule: that field is the *next*
+    // adjustment and is only set when the canary did NOT flip. Reading it here
+    // recorded nothing on a successful run.
+    if (control?.canaryQualified && timingSchedule)
+        globalThis.__AUTOLOADER_WIN_SCHEDULE = {
+            roleDelays: timingSchedule.roleDelays.slice(),
+            guardDelays: timingSchedule.guardDelays.slice()
+        };
 
     cleanupWorkerStateSafe = control?.workerStateSafe === true;
     attemptState.stoppedByUser = control?.stoppedByUser === true;

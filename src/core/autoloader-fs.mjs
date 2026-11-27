@@ -2,7 +2,7 @@
 // fsp-srv identity is promoted and before CFS returns.  The first step is a
 // real SD-card check; the kaiHEN native stage will be ported here next.
 import coreRuntime, {waitMs} from "./runtime.mjs";
-import {emitFastStage, emitInfo} from "./logger.mjs";
+import {emitError, emitInfo} from "./logger.mjs";
 import {
     CIV7_SDK_FROM_ROOT_VPTR,
     CIV7_SM_SERVICE_OFFSET,
@@ -22,18 +22,20 @@ const PROD_PREFIXES = [
 ];
 const stage = message => {
     const text = String(message);
-    if (!DEV_MODE()) {
-        const bare = text.startsWith("AUTOLOADER: ")
-            ? text.slice("AUTOLOADER: ".length) : text;
-        if (!PROD_PREFIXES.some(prefix => bare.startsWith(prefix)))
-            return Promise.resolve();
-    }
+    const bare = text.startsWith("AUTOLOADER: ")
+        ? text.slice("AUTOLOADER: ".length) : text;
+    if (!DEV_MODE() &&
+        !PROD_PREFIXES.some(prefix => bare.startsWith(prefix)))
+        return Promise.resolve();
     // Info, not stage. Most of this module's lines are address-level detail
     // ("LOOP: mount 1 after=0x..."), and stage paints them yellow as though
     // each were a step the user is waiting for. The four milestones are
     // promoted by the copy table, which is where their wording and their bar
     // positions already live.
-    return emitInfo(text.startsWith("AUTOLOADER:") ? text : "AUTOLOADER: " + text);
+    const line = text.startsWith("AUTOLOADER:") ? text : "AUTOLOADER: " + text;
+    // An ERROR: line is the location of a failure; declare it as one. The
+    // caller that catches it still decides whether the run stops.
+    return bare.startsWith("ERROR:") ? emitError(line) : emitInfo(line);
 };
 const BUILD_UTC = "utc_time_holder";
 
@@ -3098,7 +3100,10 @@ export async function setupFs(input) {
                 clearEvent(notifier.eventRead);
                 waitEventZero(notifier.eventRead);
             } catch (error) {
-                await stage("ERROR: EVENT qualification failed: " +
+                // Non-fatal: the notifier check is best-effort and the setup
+                // continues. Do not use the ERROR: prefix here -- that level
+                // ends the panel's run.
+                await stage("EVENT: qualification failed: " +
                     (error && error.message ? error.message : error));
             }
         }

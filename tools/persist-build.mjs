@@ -20,7 +20,7 @@ const CORE_SHA256_UPSTREAM =
 // it makes a merge or an accidental edit fail at build time instead of shipping
 // a bootstrap nobody reviewed. The error below prints the new value.
 const CORE_SHA256 =
-    "1eb1f889e0f7b3516db44738e484aac989b3e2256eb82e04851d71d190efdbba";
+    "9270400433a9884fee89e3e92c6e0eb7734ac6b2db29a588fa94c9e9196df5c6";
 const TEMPLATE_SHA256 =
     "32fa8a0d6dd0a480d8e541e63ea44c4619bc6f7be4282cfc3cb6a4f6d305dfae";
 const DECODER_SHA256 =
@@ -243,7 +243,12 @@ export async function buildPersistentImage(options = {}) {
         bytes: image.bytes,
         hideTriggerText: image.hideTriggerText,
         debugPayload: image.debugPayload,
-        minifyPayload: image.minifyPayload
+        minifyPayload: image.minifyPayload,
+        // make_persist_blobs.py --no-build compares this with the source to
+        // refuse a stale dist/. Without the field the comparison threw a
+        // KeyError that was swallowed, so a build from an older persist/core.js
+        // was accepted in silence.
+        coreSha256: actualCoreSha
     };
 
     await mkdir(outputDir, {recursive: true});

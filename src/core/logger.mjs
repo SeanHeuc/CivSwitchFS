@@ -6,10 +6,13 @@
 // therefore explicit and lives at the producer:
 //
 //   log()         info   -- a line the person watching should read
+//   emitInfo()    info   -- same, without the String() at every call site
+//   emitOk()      ok     -- a result the user was waiting for
+//   emitError()   err    -- a line that ends the run
 //   verboseLog()  debug  -- timing tables and per-wave diagnostics
 //
-// There is no table anywhere else: a producer that calls log() has already
-// decided the line matters.
+// There is no table anywhere else: a producer that calls one of these has
+// already decided the line's level.
 import {logLine} from "../../../../packages/userland/lib/log-levels.mjs";
 
 let verboseLogging = false;
@@ -50,10 +53,16 @@ export function debugLog(message) {
     return globalThis.log(logLine("debug", String(message)));
 }
 
-/// A step in progress, emitted at stage level without the pause the old
-/// log-stage helper added. The autoloader overlay uses this for its own
-/// progress lines; the copy table decides their wording and the bar.
-export async function emitFastStage(message) {
+/// A result the user was waiting for. Green on the panel and in the socket log.
+export async function emitOk(message) {
     if (!message) return;
-    await globalThis.log(logLine("stage", String(message)));
+    await globalThis.log(logLine("ok", String(message)));
+}
+
+/// A line that ends the run. The call site knows it is fatal; declaring err
+/// here means the socket log says so too, instead of calling every stop a
+/// "stage".
+export async function emitError(message) {
+    if (!message) return;
+    await globalThis.log(logLine("err", String(message)));
 }

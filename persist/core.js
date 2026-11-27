@@ -1516,11 +1516,13 @@
                 await log("\u000f:listener dead - rebuilding on port " + PORT);
             }
         }
-        await log("CivSwitch 1.0 by Gezine");
+        await log("\u000f:CivSwitch 1.0 by Gezine");
         remote_js_loader();        
         
     } catch (e) {                
-        await log('EXCEPTION: ' + e.message);
+        // Fatal: the payload never reached its listener. Tag it, or the panel
+        // (which drops unmarked developer detail) shows nothing at all.
+        await log("\u0012:EXCEPTION: " + e.message);
         await log(e.stack);
     }
     

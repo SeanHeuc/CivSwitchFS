@@ -103,11 +103,16 @@ export async function readHenFiles(fs) {
         return globalThis.__AUTOLOADER_HEN_FILES;
     const sd = await fs.openSdCard(fs.input.domainSession);
     try {
-        return {
+        // prepareKaihen() fills this cache for the normal flow. Fill it here
+        // too, so a manual henboot that runs before prepare does not read the
+        // same three files from the SD card again.
+        const files = {
             bootstrap: fs.readFileAll(sd, BOOTSTRAP_PATH).bytes,
             hen: fs.readFileAll(sd, HEN_PATH).bytes,
             game: fs.readFileAll(sd, GAME_PATH).bytes
         };
+        globalThis.__AUTOLOADER_HEN_FILES = files;
+        return files;
     } finally {
         fs.closeHandle(sd);
     }
