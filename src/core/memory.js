@@ -3,13 +3,19 @@
 var activeAllocationTracker = null;
 
 function beginAllocationTracking() {
-    if (activeAllocationTracker !== null) return null;
+    if (activeAllocationTracker !== null) {
+        return null;
+    }
+
     activeAllocationTracker = [];
     return activeAllocationTracker;
 }
 
 function endAllocationTracking(tracker) {
-    if (activeAllocationTracker !== tracker) return false;
+    if (activeAllocationTracker !== tracker) {
+        return false;
+    }
+
     activeAllocationTracker = null;
     return true;
 }
@@ -19,8 +25,11 @@ function endAllocationTracking(tracker) {
 // the page-aligned address returned by allocPage.
 function allocRawTracked(bytes) {
     const raw = malloc(bytes);
-    if (raw && activeAllocationTracker !== null)
+
+    if (raw && activeAllocationTracker !== null) {
         activeAllocationTracker.push(raw);
+    }
+
     return raw;
 }
 
@@ -49,8 +58,9 @@ function allocPage(bytes) {
 
 // Write a null-terminated string into a buffer
 function writeStr(buf, str) {
-    for (let i = 0; i < str.length; i++)
+    for (let i = 0; i < str.length; i++) {
         write8(buf + BigInt(i), BigInt(str.charCodeAt(i)));
+    }
     write8(buf + BigInt(str.length), 0n);
 }
 

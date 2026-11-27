@@ -14,7 +14,9 @@ var RET_ENCODING = 0xD65F03C0n;
 // SVC wrapper. This rejects svc #0x0F appearing mid-function or as data.
 // Returns the address of the svc instruction or 0n on failure.
 function findSvcSetCoreMask() {
-    if (SVC_SetThreadCoreMask !== 0n) return SVC_SetThreadCoreMask;
+    if (SVC_SetThreadCoreMask !== 0n) {
+        return SVC_SetThreadCoreMask;
+    }
 
     var base = SVC_GetThreadCoreMask;
 
@@ -38,11 +40,13 @@ function findSvcSetCoreMask() {
 // Pin a raw thread to a single core by restricting its affinity mask.
 // Must be called after createRawWorker and before startRawWorker.
 function pinWorkerToCore(handle, core) {
-    if (SVC_SetThreadCoreMask === 0n) return 0xFFFFFFFF;
+    if (SVC_SetThreadCoreMask === 0n) {
+        return 0xFFFFFFFF;
+    }
 
     var mask = 1n << BigInt(core);
     var rc = call_rop(SVC_SetThreadCoreMask,
-        BigInt(handle), BigInt(core), mask);
+                      BigInt(handle), BigInt(core), mask);
 
     return Number(rc) >>> 0;
 }
@@ -52,7 +56,10 @@ function pinWorkerToCore(handle, core) {
 // Returns { priority, core, handle, nodes } or null on failure.
 function borrowThreadScheduling() {
     var manager = read64(THREAD_MANAGER_PTR);
-    if (!manager || manager === 0n) return null;
+
+    if (!manager || manager === 0n) {
+        return null;
+    }
 
     var sentinel = manager + 0xF8n;
     var node = read64(manager + 0xF8n);
@@ -62,7 +69,11 @@ function borrowThreadScheduling() {
 
     for (; i < 64 && node !== sentinel && node !== 0n; i++) {
         var key = node.toString();
-        if (seen[key]) break;
+
+        if (seen[key]) {
+            break;
+        }
+
         seen[key] = true;
 
         var handle = Number(read32(node + 0x1B0n)) >>> 0;
@@ -72,22 +83,30 @@ function borrowThreadScheduling() {
             var prioBuf = allocPage(0x10);
             write64(prioBuf, 0n);
             var rc = call_rop(SVC_GetThreadPriority, prioBuf, BigInt(handle));
+
             if (rc === 0n) {
                 var prio = Number(read32(prioBuf)) >>> 0;
                 var maskBuf = allocPage(0x20);
                 write64(maskBuf, 0n);
                 write64(maskBuf + 8n, 0n);
                 var rc2 = call_rop(SVC_GetThreadCoreMask, maskBuf, maskBuf + 8n, BigInt(handle));
+
                 if (rc2 === 0n) {
                     var idealCore = Number(read32(maskBuf)) >>> 0;
                     var mask = read64(maskBuf + 8n);
+
                     if (prio > 0 && prio < 64 && mask > 0n) {
                         var useCore = idealCore;
+
                         if (useCore === 0xFFFFFFFF || useCore > 7) {
                             for (var bit = 0; bit < 8; bit++) {
-                                if (mask & (1n << BigInt(bit))) { useCore = bit; break; }
+                                if (mask & (1n << BigInt(bit))) {
+                                    useCore = bit;
+                                    break;
+                                }
                             }
                         }
+
                         if (!best || prio < best.priority) {
                             best = {
                                 priority: prio,
@@ -99,10 +118,14 @@ function borrowThreadScheduling() {
                 }
             }
         }
+
         node = next;
     }
 
-    if (!best) return null;
+    if (!best) {
+        return null;
+    }
+
     best.nodes = i;
     return best;
 }
@@ -175,12 +198,12 @@ function createRawWorker(frameAddr, scheduling, reusable) {
     // svcCreateThread(&out_handle, entry, arg, stack_top, priority, core)
     // call_rop supports 6 args → maps to x0-x5
     var rc = call_rop(SVC_CreateThread,
-        handleBuf,                          // x0: &out_handle
-        GADGET_LONGJMP,                     // x1: entry point (longjmp into ROP chain)
-        frameAddr,                          // x2: argument (frame address)
-        stackTop,                           // x3: stack top
-        BigInt(scheduling.priority),        // x4: priority
-        BigInt(scheduling.core)             // x5: processor core
+                      handleBuf,                          // x0: &out_handle
+                      GADGET_LONGJMP,                     // x1: entry point (longjmp into ROP chain)
+                      frameAddr,                          // x2: argument (frame address)
+                      stackTop,                           // x3: stack top
+                      BigInt(scheduling.priority),        // x4: priority
+                      BigInt(scheduling.core)             // x5: processor core
     );
 
     if (rc !== 0n) {
@@ -194,12 +217,17 @@ function createRawWorker(frameAddr, scheduling, reusable) {
 
 // Start a thread returned by createRawWorker().
 function startRawWorker(worker) {
-    if (!worker || worker.rc !== 0 || !worker.handle || worker.started) return 0xFFFFFFFF;
+    if (!worker || worker.rc !== 0 || !worker.handle || worker.started) {
+        return 0xFFFFFFFF;
+    }
+
     var startRc = call_rop(SVC_StartThread, BigInt(worker.handle));
+
     if (startRc !== 0n) {
         worker.rc = Number(startRc) >>> 0;
         return worker.rc;
     }
+
     worker.started = true;
     return 0;
 }
@@ -228,10 +256,10 @@ function waitRawThread(handle, timeoutNs, reusableWaitBuf) {
     write32(waitBuf + 8n, BigInt(handle)); // handles array (1 handle)
 
     var rc = call_rop(SVC_WaitSync,
-        waitBuf,                    // x0: &out_index
-        waitBuf + 8n,               // x1: handles array
-        1n,                         // x2: handle count
-        timeoutNs                   // x3: timeout in nanoseconds
+                      waitBuf,                    // x0: &out_index
+                      waitBuf + 8n,               // x1: handles array
+                      1n,                         // x2: handle count
+                      timeoutNs                   // x3: timeout in nanoseconds
     );
 
     return Number(rc) >>> 0;

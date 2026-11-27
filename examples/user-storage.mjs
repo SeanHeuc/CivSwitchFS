@@ -30,12 +30,14 @@ const {
 
 export async function run() {
     const session = globalThis.fspSrv;
+
     if (!session) {
         await log("Run the main payload successfully before this example.");
         return;
     }
 
     const allocations = beginAllocationTracking();
+
     if (!allocations) {
         await log("Another payload is using allocation tracking.");
         return;
@@ -45,7 +47,7 @@ export async function run() {
     try {
         const packet = allocPage(0x2000);
         const reply = sendDomainCmd(session.handle, session.rootObj, 110,
-            packet, () => write32(packet + 0x30n, 1n), 4);
+                                    packet, () => write32(packet + 0x30n, 1n), 4);
         const objects = reply.ok
             ? readDomainObjects(packet, reply.objCount, 0)
             : [];
@@ -55,13 +57,11 @@ export async function run() {
             filesystemObjects.length === 1;
 
         await log("OpenContentStorageFileSystem(User=1): reply.ok=" +
-            reply.ok + " transport=" + hex32(reply.transport) +
-            " result=" + hex32(reply.result) +
+            reply.ok + " transport=" + hex32(reply.transport) + " result=" + hex32(reply.result) +
             " objCount=" + reply.objCount + " domainObjectIds=[" +
             objects.map(hex32).join(", ") + "]");
         await log(accessPassed
-            ? "Permission evidence: this fsp-srv session passed " +
-                "CanMountContentStorage and received one filesystem object."
+            ? "Permission evidence: this fsp-srv session passed " + "CanMountContentStorage and received one filesystem object."
             : "Permission check failed or returned an unexpected response.");
     } finally {
         for (const filesystemObject of filesystemObjects) {
@@ -72,7 +72,8 @@ export async function run() {
             sendIPC(session.handle, packet);
         }
 
-        if (endAllocationTracking(allocations))
+        if (endAllocationTracking(allocations)) {
             freeTrackedAllocations(allocations);
+        }
     }
 }

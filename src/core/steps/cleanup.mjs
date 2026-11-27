@@ -2,48 +2,41 @@ import coreRuntime from "../runtime.mjs";
 import {log, verboseLog} from "../logger.mjs";
 
 const {
-  allocPage,
-  call_rop,
-  closeHandle,
-  GADGET_MEMSET,
-  hex32,
-  ipcCommitChecked,
-  ipcDeleteDirectoryRecursivelyChecked,
-  ipcFileInvalidate,
-  ipcStorageInvalidate,
-  ipcStorageGetSize,
-  ipcStorageRead,
-  openContentStorage
+    allocPage,
+    call_rop,
+    closeHandle,
+    GADGET_MEMSET,
+    hex32,
+    ipcCommitChecked,
+    ipcDeleteDirectoryRecursivelyChecked,
+    ipcFileInvalidate,
+    ipcStorageInvalidate,
+    ipcStorageGetSize,
+    ipcStorageRead,
+    openContentStorage
 } = coreRuntime;
 
-// ── Cleanup and retirement (S19–S21) ────────────────────────────────────────
-//
-// Safety model — two states, two recovery paths:
-//
-// State A (alias only, no IStorage::Write done):
-//   The cache entry is CLEAN from fsp-srv's perspective. The race wrote
-//   bytes into the entry's header via path normalization, but fsp-srv's
-//   internal dirty tracking was never updated.
-//   → Recovery: invalidate the full storage range, then verify the original
-//     bytes on a fresh IStorage handle before allowing retry or restart.
-//
-// State B (retained endpoint active, IStorage::Write done):
-//   The IStorage::Write calls for PID promotion went through fsp-srv's
-//   normal write path, which marks the entry as dirty internally.
-//   → Recovery: verify the retained endpoint's zero-count layout and close
-//     its candidate storage handle. Do not invalidate this dirty entry.
-//   → If endpoint retirement fails: STOP. Do NOT retry; its state is unknown.
-//
-// The retainedEndpointActive flag distinguishes the two states.
+/*
+ * Safety model — two states, two recovery paths:
+ *
+ * State A (alias only, no IStorage::Write): the cache entry is clean from
+ * fsp-srv's perspective. Invalidate the full storage range, then verify the
+ * original bytes through a fresh IStorage handle before retrying or restarting.
+ *
+ * State B (retained endpoint active, IStorage::Write done): PID promotion
+ * dirtied the entry through the normal write path. Verify the endpoint's
+ * zero-count layout and close its storage handle; never invalidate it. If
+ * retirement fails, stop without retrying because the state is unknown.
+ *
+ * `retainedEndpointActive` selects the recovery path.
+ */
 
 // Canonical unsafe-state verdict. Every site prints the same action
 // block so the instruction is identical wherever the warning appears.
 export function formatUnsafeState(reason) {
     const detail = String(reason || "retained endpoint may be active")
         .replace(/[.!]+$/, "");
-    return "STATE IS UNSAFE - " + detail +
-        ". Do not close the game or reboot normally; hard reboot now " +
-        "(hold Power for 15 seconds).";
+    return "STATE IS UNSAFE - " + detail + ". Do not close the game or reboot normally; hard reboot now " + "(hold Power for 15 seconds).";
 }
 
 function readStorageHex(storageHandle, offset, helpers) {
@@ -51,6 +44,7 @@ function readStorageHex(storageHandle, offset, helpers) {
         var buffer = allocPage(0x1000);
         call_rop(GADGET_MEMSET, buffer, 0xA5n, 16n);
         var read = ipcStorageRead(storageHandle, offset, 16, buffer);
+
         if (!read || read.error !== 0) {
             return {ok: false, error: read?.error ?? null,
                 transport: read?.transport ?? null};
@@ -65,10 +59,10 @@ function readStorageHex(storageHandle, offset, helpers) {
 }
 
 async function verifyInvalidatedCandidateCache({
-  candidateHandle,
-  helpers,
-  addressCopy,
-  rootSession
+    candidateHandle,
+    helpers,
+    addressCopy,
+    rootSession
 }) {
     var expectedPrefix = addressCopy?.primeHex;
     var expectedAlias = addressCopy?.aliasControlHex;
@@ -87,6 +81,7 @@ async function verifyInvalidatedCandidateCache({
     }
 
     var candidatePrefix = readStorageHex(candidateHandle, 0, helpers);
+
     if (!candidatePrefix.ok || candidatePrefix.hex !== expectedPrefix) {
         return {ok: false, candidateHandle,
             stage: "candidate-prefix-mismatch", candidatePrefix};
@@ -100,6 +95,7 @@ async function verifyInvalidatedCandidateCache({
             stage: "candidate-close-failed",
             detail: String(error?.message || error)};
     }
+
     if (candidateCloseResult !== 0) {
         return {ok: false, candidateHandle,
             stage: "candidate-close-failed", candidateCloseResult};
@@ -113,6 +109,7 @@ async function verifyInvalidatedCandidateCache({
             stage: "fresh-storage-open-failed",
             detail: String(error?.message || error)};
     }
+
     if (!freshHandle) {
         return {ok: false, candidateHandle: 0,
             stage: "fresh-storage-open-failed"};
@@ -125,8 +122,7 @@ async function verifyInvalidatedCandidateCache({
         var freshPrefix = readStorageHex(freshHandle, 0, helpers);
         var freshAlias = null;
         try {
-            freshAlias = helpers.inspectCandidateCacheAlias(
-                freshHandle, addressCopy);
+            freshAlias = helpers.inspectCandidateCacheAlias(freshHandle, addressCopy);
         } catch (error) {
             freshAlias = {state: "unavailable",
                 detail: String(error?.message || error)};
@@ -166,13 +162,13 @@ async function verifyInvalidatedCandidateCache({
 }
 
 export async function retireCandidateCacheAndClose({
-  helpers,
-  addressCopy,
-  candidateCacheNeedsRetirement,
-  candidateHandle,
-  rootSession,
-  retireRetainedEndpoint,
-  workerStateSafe,
+    helpers,
+    addressCopy,
+    candidateCacheNeedsRetirement,
+    candidateHandle,
+    rootSession,
+    retireRetainedEndpoint,
+    workerStateSafe,
 }) {
     // S21: Verify the synthetic cache entry and retire the retained endpoint.
     let candidateCacheRetired = false;
@@ -181,29 +177,32 @@ export async function retireCandidateCacheAndClose({
     var stateSafe = workerStateSafe === true;
     var candidateCloseResult = null;
     var retirementFailureReason = null;
+
     if (addressCopy && addressCopy.retainedEndpointActive) {
         if (!candidateCloseSafe || !candidateHandle ||
             typeof retireRetainedEndpoint !== "function") {
             addressCopy = {...addressCopy, retainedEndpointUnsafe: true,
                 workerStateSafe: false};
-            await log(formatUnsafeState(
-                "Retained endpoint cannot be retired."));
+            await log(formatUnsafeState("Retained endpoint cannot be retired."));
 
             return {ok: false, addressCopy, candidateCacheRetired,
                 candidateHandle, workerStateSafe: false,
                 workersQuiesced,
                 failureReason: "retained-endpoint-state-unsafe"};
         }
+
         try {
             var retainedRetirement = await retireRetainedEndpoint();
-            if (!retainedRetirement || !retainedRetirement.retired)
+
+            if (!retainedRetirement || !retainedRetirement.retired) {
                 throw new Error("retained endpoint did not confirm retirement");
+            }
+
             addressCopy = retainedRetirement.addressCopy || addressCopy;
         } catch (retirementError) {
             addressCopy = {...addressCopy, retainedEndpointUnsafe: true,
                 workerStateSafe: false};
-            await log(formatUnsafeState(
-                "Retained endpoint retirement failed: " +
+            await log(formatUnsafeState("Retained endpoint retirement failed: " +
                 retirementError.message));
             return {ok: false, addressCopy, candidateCacheRetired,
                 candidateHandle, workerStateSafe: false,
@@ -214,6 +213,7 @@ export async function retireCandidateCacheAndClose({
 
         try {
             candidateCloseResult = Number(closeHandle(candidateHandle)) >>> 0;
+
             if (candidateCloseResult !== 0) {
                 addressCopy = {...addressCopy, retainedEndpointUnsafe: true,
                     workerStateSafe: false};
@@ -223,6 +223,7 @@ export async function retireCandidateCacheAndClose({
                     candidateCloseResult,
                     failureReason: "retained-candidate-close-failed"};
             }
+
             candidateHandle = 0;
             candidateCacheRetired = true;
             addressCopy = {...addressCopy, retainedEndpointActive: false,
@@ -241,6 +242,7 @@ export async function retireCandidateCacheAndClose({
             candidateHandle, candidateCloseResult,
             workerStateSafe: stateSafe, workersQuiesced};
     }
+
     // State A: alias installed, no IStorage::Write done through it.
     // The entry is clean from fsp-srv's perspective, so invalidation is the
     // only cleanup operation authorized for this state. A successful IPC
@@ -249,13 +251,12 @@ export async function retireCandidateCacheAndClose({
         var storageInvalidated = false;
 
         var storageSize = ipcStorageGetSize(candidateHandle);
+
         if (storageSize.error === 0 &&
             Number.isSafeInteger(storageSize.size) && storageSize.size > 0) {
-            var invalidation = ipcStorageInvalidate(
-                candidateHandle, 0, storageSize.size);
+            var invalidation = ipcStorageInvalidate(candidateHandle, 0, storageSize.size);
             storageInvalidated = invalidation.error === 0;
-            await verboseLog("CLEANUP: storage cache invalidate" +
-                " result=" + hex32(invalidation.error) +
+            await verboseLog("CLEANUP: storage cache invalidate" + " result=" + hex32(invalidation.error) +
                 " transport=" + hex32(invalidation.transport));
         }
 
@@ -272,8 +273,7 @@ export async function retireCandidateCacheAndClose({
                 await verboseLog("CLEANUP: cache readback prefix=" +
                     verification.freshPrefix.hex + " · alias=" +
                     verification.freshAlias.readbackHex);
-                await log("Candidate cache readback passed on a fresh " +
-                    "storage.");
+                await log("Candidate cache readback passed on a fresh " + "storage.");
             } else {
                 candidateCloseSafe = false;
                 retirementFailureReason =
@@ -301,8 +301,10 @@ export async function retireCandidateCacheAndClose({
         try {
             candidateCloseResult = Number(closeHandle(candidateHandle)) >>> 0;
             candidateHandle = 0;
-            if (candidateCloseResult !== 0)
+
+            if (candidateCloseResult !== 0) {
                 retirementFailureReason = "candidate-close-failed";
+            }
         } catch (closeError) {
             candidateHandle = 0;
             retirementFailureReason = "candidate-close-threw: " +
@@ -313,33 +315,36 @@ export async function retireCandidateCacheAndClose({
             "candidate-close-skipped-unsafe-state";
     }
 
-  return {ok: true, addressCopy, candidateCacheRetired, candidateHandle,
-      workerStateSafe: stateSafe, workersQuiesced, candidateCloseResult,
-      failureReason: retirementFailureReason};
+    return {ok: true, addressCopy, candidateCacheRetired, candidateHandle,
+        workerStateSafe: stateSafe, workersQuiesced, candidateCloseResult,
+        failureReason: retirementFailureReason};
 }
 
+/**
+ * Clean scratch files and close attempt-owned handles after workers are safe.
+ * The legacy `ok` field is always true; `cleanupVerified` carries the actual verdict.
+ */
 export async function cleanupScratchAndHandles({
-  SCRATCH_DIR,
-  auxiliaryStorageHandle,
-  candidateCacheNeedsRetirement,
-  candidateCacheRetired,
-  candidateHandle,
-  retainedEndpointActive,
-  domainSession,
-  extentTriggerHandle,
-  extraStorages,
-  pinHandle,
-  rootClones,
-  rootSession,
-  saveClones,
-  savedHandle,
-  storageHandle,
-  temporaryHandle,
-  triggerHandle,
-  workerStateSafe,
-  keepDomainSessionOpen = false,
-  dirtyFileSize = 0,
-  dirtyFilePath = ""
+    SCRATCH_DIR,
+    auxiliaryStorageHandle,
+    candidateCacheNeedsRetirement,
+    candidateCacheRetired,
+    retainedEndpointActive,
+    domainSession,
+    extentTriggerHandle,
+    extraStorages,
+    pinHandle,
+    rootClones,
+    rootSession,
+    saveClones,
+    savedHandle,
+    storageHandle,
+    temporaryHandle,
+    triggerHandle,
+    workerStateSafe,
+    keepDomainSessionOpen = false,
+    dirtyFileSize = 0,
+    dirtyFilePath = ""
 }) {
     // S22: Cleanup. Report a failed or skipped cleanup as unsafe to retry.
     var cleanupAttempted = false;
@@ -358,12 +363,16 @@ export async function cleanupScratchAndHandles({
 
     if (cleanupAllowed) {
         var countExpectedHandle = function(handle) {
-            if (handle) cleanupExpectedHandles++;
+            if (handle) {
+                cleanupExpectedHandles++;
+            }
         };
-        for (var ci = 0; ci < saveClones.length; ci++)
+        for (var ci = 0; ci < saveClones.length; ci++) {
             countExpectedHandle(saveClones[ci]);
-        for (var ci = 0; ci < rootClones.length; ci++)
+        }
+        for (var ci = 0; ci < rootClones.length; ci++) {
             countExpectedHandle(rootClones[ci]);
+        }
         countExpectedHandle(triggerHandle);
         countExpectedHandle(extentTriggerHandle);
         countExpectedHandle(savedHandle);
@@ -371,27 +380,30 @@ export async function cleanupScratchAndHandles({
         countExpectedHandle(storageHandle);
         countExpectedHandle(auxiliaryStorageHandle);
         countExpectedHandle(pinHandle);
-        for (var cei = 0; cei < extraStorages.length; cei++)
+        for (var cei = 0; cei < extraStorages.length; cei++) {
             countExpectedHandle(extraStorages[cei]);
-        if (domainSession && !keepDomainSessionOpen)
+        }
+
+        if (domainSession && !keepDomainSessionOpen) {
             countExpectedHandle(domainSession.handle);
+        }
+
         countExpectedHandle(rootSession);
         cleanupAttempted = true;
         var cacheInvalidateResult = null;
+
         if (dirtyFileSize > 0 && dirtyFilePath) {
             try {
-                cacheInvalidateResult = ipcFileInvalidate(
-                    savedHandle, dirtyFilePath, dirtyFileSize);
+                cacheInvalidateResult = ipcFileInvalidate(savedHandle, dirtyFilePath, dirtyFileSize);
             } catch (error) {
                 cacheInvalidateResult = "throw:" + String(error);
             }
-            await verboseLog("CLEANUP: cache invalidate " + dirtyFilePath +
-                " result=" + (typeof cacheInvalidateResult === "number"
-                    ? hex32(cacheInvalidateResult) : cacheInvalidateResult));
+            await verboseLog("CLEANUP: cache invalidate " + dirtyFilePath + " result=" + (typeof cacheInvalidateResult === "number"
+                ? hex32(cacheInvalidateResult) : cacheInvalidateResult));
         }
+
         try {
-            var deleteStatus = ipcDeleteDirectoryRecursivelyChecked(
-                savedHandle, SCRATCH_DIR);
+            var deleteStatus = ipcDeleteDirectoryRecursivelyChecked(savedHandle, SCRATCH_DIR);
             cleanupDeleteTransport = deleteStatus.transport;
             cleanupRemoveResult = deleteStatus.result;
         } catch (error) {
@@ -406,9 +418,13 @@ export async function cleanupScratchAndHandles({
         }
 
         var closeForCleanup = function(handle, label) {
-            if (!handle) return;
+            if (!handle) {
+                return;
+            }
+
             try {
                 var result = Number(closeHandle(handle)) >>> 0;
+
                 if (result !== 0) {
                     cleanupCloseFailures.push(label + "=" + hex32(result));
                 } else {
@@ -419,10 +435,12 @@ export async function cleanupScratchAndHandles({
             }
         };
 
-        for (var i = 0; i < saveClones.length; i++)
+        for (var i = 0; i < saveClones.length; i++) {
             closeForCleanup(saveClones[i], "save-clone-" + i);
-        for (var i = 0; i < rootClones.length; i++)
+        }
+        for (var i = 0; i < rootClones.length; i++) {
             closeForCleanup(rootClones[i], "root-clone-" + i);
+        }
         closeForCleanup(triggerHandle, "trigger");
         closeForCleanup(extentTriggerHandle, "extent-trigger");
         closeForCleanup(savedHandle, "save-fs");
@@ -430,12 +448,15 @@ export async function cleanupScratchAndHandles({
         closeForCleanup(storageHandle, "storage");
         closeForCleanup(auxiliaryStorageHandle, "aux-storage");
         closeForCleanup(pinHandle, "pin");
-        for (var ei = 0; ei < extraStorages.length; ei++)
+        for (var ei = 0; ei < extraStorages.length; ei++) {
             closeForCleanup(extraStorages[ei], "extra-storage-" + ei);
+        }
+
         if (domainSession && !keepDomainSessionOpen) {
             closeForCleanup(domainSession.handle, "identity-domain-session");
             domainSession = null;
         }
+
         closeForCleanup(rootSession, "fsp-session");
     }
 

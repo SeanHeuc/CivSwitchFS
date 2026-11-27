@@ -30,7 +30,11 @@ function ipcFreeSpace(handle, path) {
     write32(buf + 0x18n, 11n);
     sendIPC(handle, buf);
     const reply = cmifReply(buf);
-    if (reply.result !== 0) return { error: reply.result, bytes: -1 };
+
+    if (reply.result !== 0) {
+        return { error: reply.result, bytes: -1 };
+    }
+
     const lo = Number(read32(buf + BigInt(reply.data))) >>> 0;
     const hi = Number(read32(buf + BigInt(reply.data + 4))) >>> 0;
     return { error: 0, bytes: lo + hi * 0x100000000 };
@@ -47,32 +51,22 @@ function ipcGetEntryType(handle, path) {
     write32(buf + 0x18n, 7n);
     sendIPC(handle, buf);
     const reply = cmifReply(buf);
-    if (reply.result !== 0) return { error: reply.result, type: -1 };
+
+    if (reply.result !== 0) {
+        return { error: reply.result, type: -1 };
+    }
+
     return { error: 0, type: Number(read32(buf + BigInt(reply.data))) >>> 0 };
 }
 
-function ipcGetEntryTypeChecked(handle, path) {
-    const pathBuf = allocPage(0x1000);
-    const buf = allocPage(0x2000);
-    writeStr(pathBuf, path);
-    prepPacket(buf, (4 | (1 << 16)) >>> 0, 8, []);
-    writeXDesc(buf, 8, pathBuf, path.length + 1);
-    write32(buf + 0x10n, 0x49434653n);
-    write32(buf + 0x18n, 7n);
-    const transport = Number(sendIPC(handle, buf)) >>> 0;
-    if (transport !== 0) return {transport, result: null, type: -1};
-    const reply = cmifReply(buf);
-    return {transport, result: reply.result,
-        type: reply.result === 0
-            ? Number(read32(buf + BigInt(reply.data))) >>> 0
-            : -1};
-}
-
-// OpenDirectory (cmd 9) + ReadDirectory (IDirectory cmd 0).
-// Lists contents without opening files and returns {name, type, size} entries.
-// mode: 1=dirs only, 2=files only, 3=both
-// CloseHandle is attempted for the IDirectory here, before this function returns.
-// onDirectoryClose, when supplied, receives (result, error) from that close.
+/**
+ * List directory entries without opening files, then close the temporary IDirectory handle.
+ * @param {number} handle Filesystem handle.
+ * @param {string} path Directory path.
+ * @param {number} mode 1 for directories, 2 for files, or 3 for both.
+ * @param {(result: number, error: Error | null) => void} [onDirectoryClose] Receives the close outcome.
+ * @returns {object} Directory entries and IPC results.
+ */
 function ipcListDirectory(handle, path, mode, onDirectoryClose) {
     const IFS_CMD_OPEN_DIRECTORY = 9;
     const IDIRECTORY_CMD_READ = 0;
@@ -92,10 +86,13 @@ function ipcListDirectory(handle, path, mode, onDirectoryClose) {
     write32(buf + 0x20n, BigInt(mode)); // mode (3 = dirs+files)
     sendIPC(handle, buf);
     const openReply = cmifReply(buf);
-    if (openReply.result !== 0 || openReply.moves.length === 0)
+
+    if (openReply.result !== 0 || openReply.moves.length === 0) {
         return { error: openReply.result || 0xFFFF,
             openResult: openReply.result, openOk: false,
             readResult: null, entries: [] };
+    }
+
     const dirHandle = openReply.moves[0];
 
     var result = null;
@@ -109,14 +106,18 @@ function ipcListDirectory(handle, path, mode, onDirectoryClose) {
         var outBuf = allocPage(outSize + 0x1000);
 
         // Zero the output buffer
-        for (var i = 0n; i < BigInt(outSize); i += 8n) write64(outBuf + i, 0n);
+        for (var i = 0n; i < BigInt(outSize); i += 8n) {
+            write64(outBuf + i, 0n);
+        }
 
-        // Build the request with 1 B descriptor (bits 27:24 of word0)
-        //   word0: type=4, 0 X, 0 A, 1 B = 4 | (1 << 24)
-        //   After HIPC header: B descriptor (12 bytes) at +0x08
-        //   Then raw data with SFCI
+        /* Build a request with one B descriptor (bits 27:24 of word0):
+         * type=4, 0 X, 0 A, 1 B. The 12-byte descriptor follows the HIPC
+         * header at +0x08; raw data and SFCI follow it.
+         */
         var readBuf = allocPage(0x2000);
-        for (var j = 0n; j < 0x200n; j += 8n) write64(readBuf + j, 0n);
+        for (var j = 0n; j < 0x200n; j += 8n) {
+            write64(readBuf + j, 0n);
+        }
 
         // HIPC header
         write32(readBuf, BigInt((4 | (1 << 24)) >>> 0));  // type=4, 1 B desc
@@ -146,14 +147,19 @@ function ipcListDirectory(handle, path, mode, onDirectoryClose) {
         var readTransport = Number(sendIPC(dirHandle, readBuf)) >>> 0;
         var readReply = null;
         var readProtocolError = null;
+
         if (readTransport === 0) {
             readReply = cmifReply(readBuf);
             var sfcoMagic = Number(read32(readBuf + BigInt(readReply.at))) >>> 0;
-            if (sfcoMagic !== 0x4F434653)
+
+            if (sfcoMagic !== 0x4F434653) {
                 readProtocolError = "response did not contain SFCO";
+            }
         }
+
         var entries = [];
         var entriesRead = null;
+
         if (readTransport === 0 && !readProtocolError && readReply.result === 0) {
             // IDirectory::Read returns a u64 number of entries in reply.data.
             var entriesReadRaw = read64(readBuf + BigInt(readReply.data));
@@ -165,7 +171,11 @@ function ipcListDirectory(handle, path, mode, onDirectoryClose) {
                 var name = "";
                 for (var c = 0; c < 0x301; c++) {
                     var ch = Number(read8(base + BigInt(c)));
-                    if (ch === 0) break;
+
+                    if (ch === 0) {
+                        break;
+                    }
+
                     name += String.fromCharCode(ch);
                 }
                 var entryType = Number(read8(base + 0x304n));
@@ -176,6 +186,7 @@ function ipcListDirectory(handle, path, mode, onDirectoryClose) {
         }
 
         var readError;
+
         if (readTransport !== 0) {
             readError = readTransport;
         } else if (readProtocolError) {
@@ -197,14 +208,28 @@ function ipcListDirectory(handle, path, mode, onDirectoryClose) {
         var closeError = null;
         try {
             closeResult = Number(closeHandle(dirHandle)) >>> 0;
-            if (result) result.directoryCloseResult = closeResult;
+
+            if (result) {
+                result.directoryCloseResult = closeResult;
+            }
         } catch (error) {
             closeError = error;
-            if (result) result.directoryCloseError = error.message;
+
+            if (result) {
+                result.directoryCloseError = error.message;
+            }
         }
-        if (onDirectoryClose)
+
+        if (onDirectoryClose) {
             onDirectoryClose(closeResult, closeError);
-        if (closeError) throw closeError;
+        }
+
+        // A failed handle close must not vanish behind a successful listing:
+        // rethrowing here is deliberate, the caller needs the leak.
+        if (closeError) {
+            // oxlint-disable-next-line no-unsafe-finally
+            throw closeError;
+        }
     }
 }
 
@@ -260,7 +285,11 @@ function ipcOpenFile(handle, path, mode) {
 // or -1 if the file could not be opened.
 function ipcFileInvalidate(fsHandle, path, size) {
     var fileHandle = ipcOpenFile(fsHandle, path, 1);
-    if (!fileHandle) return -1;
+
+    if (!fileHandle) {
+        return -1;
+    }
+
     var pkt = allocPage(0x2000);
     // OperateRange input is {u32 operation, u32 padding, s64 offset, s64 size}.
     // Its 24-byte CMIF input requires 14 HIPC raw words.
@@ -334,7 +363,11 @@ function ipcGetFileSizeChecked(fileHandle) {
     var pkt = allocPage(0x2000);
     prepPacket(pkt, 4, 8, [[0x10, 0x49434653], [0x18, 4]]);
     var transport = Number(sendIPC(fileHandle, pkt)) >>> 0;
-    if (transport !== 0) return {transport, result: null, size: null};
+
+    if (transport !== 0) {
+        return {transport, result: null, size: null};
+    }
+
     var reply = cmifReply(pkt);
     return {transport, result: reply.result,
         size: reply.result === 0 ? read64(pkt + BigInt(reply.data)) : null};
@@ -344,14 +377,19 @@ function ipcGetFileSizeChecked(fileHandle) {
 // limit so malformed save data cannot trigger a large allocation.
 function ipcReadFileChecked(handle, path, maxBytes) {
     var fileHandle = ipcOpenFile(handle, path, 1);
-    if (!fileHandle)
+
+    if (!fileHandle) {
         return {ok: false, stage: "open", transport: null, result: null};
+    }
 
     try {
         var sizeReply = ipcGetFileSizeChecked(fileHandle);
-        if (sizeReply.transport !== 0 || sizeReply.result !== 0)
+
+        if (sizeReply.transport !== 0 || sizeReply.result !== 0) {
             return {ok: false, stage: "size", transport: sizeReply.transport,
                 result: sizeReply.result};
+        }
+
         if (sizeReply.size < 1n || sizeReply.size > BigInt(maxBytes) ||
             sizeReply.size > BigInt(Number.MAX_SAFE_INTEGER)) {
             return {ok: false, stage: "size-range", transport: 0,
@@ -379,18 +417,27 @@ function ipcReadFileChecked(handle, path, maxBytes) {
         write64(pkt + 0x40n, BigInt(size));
 
         var transport = Number(sendIPC(fileHandle, pkt)) >>> 0;
-        if (transport !== 0)
+
+        if (transport !== 0) {
             return {ok: false, stage: "read", transport, result: null};
+        }
+
         var reply = cmifReply(pkt);
-        if (reply.result !== 0)
+
+        if (reply.result !== 0) {
             return {ok: false, stage: "read", transport, result: reply.result};
+        }
+
         var bytesRead = read64(pkt + BigInt(reply.data));
-        if (bytesRead !== BigInt(size))
+
+        if (bytesRead !== BigInt(size)) {
             return {ok: false, stage: "read-size", transport, result: null};
+        }
 
         var bytes = new Array(size);
-        for (var i = 0; i < size; i++)
+        for (var i = 0; i < size; i++) {
             bytes[i] = Number(read8(outBuf + BigInt(i))) & 0xFF;
+        }
         return {ok: true, bytes};
     } finally {
         closeHandle(fileHandle);
@@ -400,12 +447,16 @@ function ipcReadFileChecked(handle, path, maxBytes) {
 // Create and write a new file. The caller removes a stale path before calling.
 function ipcWriteFileChecked(handle, path, bytes) {
     var createReply = ipcCreateFileChecked(handle, path, bytes.length);
-    if (createReply.transport !== 0 || createReply.result !== 0)
+
+    if (createReply.transport !== 0 || createReply.result !== 0) {
         return {ok: false, stage: "create", ...createReply};
+    }
 
     var fileHandle = ipcOpenFile(handle, path, 2);
-    if (!fileHandle)
+
+    if (!fileHandle) {
         return {ok: false, stage: "open", transport: null, result: null};
+    }
 
     try {
         var inBuf = allocPage(bytes.length);
@@ -426,8 +477,11 @@ function ipcWriteFileChecked(handle, path, bytes) {
         write64(pkt + 0x38n, 0n);
         write64(pkt + 0x40n, BigInt(bytes.length));
         var transport = Number(sendIPC(fileHandle, pkt)) >>> 0;
-        if (transport !== 0)
+
+        if (transport !== 0) {
             return {ok: false, stage: "write", transport, result: null};
+        }
+
         var reply = cmifReply(pkt);
         return {ok: reply.result === 0, stage: "write", transport,
             result: reply.result};
@@ -446,7 +500,11 @@ function ipcDeleteDirectoryRecursivelyChecked(handle, path) {
     write32(pkt + 0x10n, 0x49434653n);
     write32(pkt + 0x18n, 4n);
     var transport = Number(sendIPC(handle, pkt)) >>> 0;
-    if (transport !== 0) return {transport: transport, result: null};
+
+    if (transport !== 0) {
+        return {transport: transport, result: null};
+    }
+
     return {transport: transport, result: cmifReply(pkt).result};
 }
 
@@ -460,7 +518,11 @@ function ipcCommitChecked(handle) {
     var pkt = allocPage(0x2000);
     prepPacket(pkt, 4, 8, [[0x10, 0x49434653], [0x18, 10]]);
     var transport = Number(sendIPC(handle, pkt)) >>> 0;
-    if (transport !== 0) return {transport: transport, result: null};
+
+    if (transport !== 0) {
+        return {transport: transport, result: null};
+    }
+
     return {transport: transport, result: cmifReply(pkt).result};
 }
 

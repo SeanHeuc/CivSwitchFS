@@ -7,29 +7,35 @@ function openContentStorage(rootSession) {
     prepPacket(pkt, 4, 8, [[16, 0x49434653], [24, 200]]);
     sendIPC(rootSession, pkt);
     var reply = cmifReply(pkt);
+
     if (reply.result !== 0 || reply.moves.length !== 1) {
-        for (var i = 0; i < reply.moves.length; i++) closeHandle(reply.moves[i]);
-        for (var i = 0; i < reply.copies.length; i++) closeHandle(reply.copies[i]);
+        for (var i = 0; i < reply.moves.length; i++) {
+            closeHandle(reply.moves[i]);
+        }
+        for (var i = 0; i < reply.copies.length; i++) {
+            closeHandle(reply.copies[i]);
+        }
         return 0;
     }
+
     return reply.moves[0];
 }
 
-// IStorage::OperateRange (cmd 5) with operation=2 (invalidate cache).
-// Tells fsp-srv to discard all cache entries for [offset, offset+size) on
-// this storage. For a CLEAN entry (no IStorage::Write done through it),
-// fsp-srv drops the entry without flushing — no NAND write occurs.
-//
-// SAFETY: only call this when no IStorage::Write has been issued on the
-// handle since the cache was modified. After an IStorage::Write, the
-// cache manager tracks the entry as dirty internally; an invalidation
-// could trigger a flush of corrupted data to NAND. Dirty entries must use
-// the separate retained-endpoint retirement path instead.
+/*
+ * IStorage::OperateRange (cmd 5), operation 2, discards cache entries for the
+ * requested range. A clean entry (one not written through IStorage::Write) is
+ * dropped without a flush, so no NAND write occurs.
+ *
+ * SAFETY: use this only when the handle has not issued IStorage::Write since
+ * the cache was modified. A dirty entry may be flushed during invalidation;
+ * dirty entries must use the retained-endpoint retirement path instead.
+ */
 function ipcStorageInvalidate(storageHandle, offset, size) {
     var pkt = allocPage(0x2000);
-    // OperateRange input is {u32 operation, u32 padding, s64 offset, s64 size}.
-    // Its 24-byte CMIF input requires 14 HIPC raw words, matching packet() in
-    // the reference ports.
+    /* OperateRange takes {u32 operation, u32 padding, s64 offset, s64 size}.
+     * This 24-byte CMIF input requires 14 HIPC raw words, matching the
+     * reference packet shape.
+     */
     prepPacket(pkt, 4, 0x0E, []);
     write32(pkt + 0x10n, 0x49434653n);
     write32(pkt + 0x18n, 5n);                    // cmd 5 = OperateRange
@@ -37,8 +43,11 @@ function ipcStorageInvalidate(storageHandle, offset, size) {
     write64(pkt + 0x28n, BigInt(offset));         // offset
     write64(pkt + 0x30n, BigInt(size));           // size
     var transport = Number(sendIPC(storageHandle, pkt)) >>> 0;
-    if (transport !== 0)
+
+    if (transport !== 0) {
         return { error: transport, transport: transport };
+    }
+
     var reply = cmifReply(pkt);
     return { error: reply.result, transport: 0 };
 }
@@ -49,7 +58,11 @@ function ipcStorageGetSize(storageHandle) {
     prepPacket(pkt, 4, 8, [[16, 0x49434653], [24, 4]]);
     sendIPC(storageHandle, pkt);
     var reply = cmifReply(pkt);
-    if (reply.result !== 0) return { error: reply.result, size: 0 };
+
+    if (reply.result !== 0) {
+        return { error: reply.result, size: 0 };
+    }
+
     var lo = Number(read32(pkt + BigInt(reply.data))) >>> 0;
     var hi = Number(read32(pkt + BigInt(reply.data + 4))) >>> 0;
     return { error: 0, size: lo + hi * 0x100000000 };
@@ -74,12 +87,14 @@ function ipcStorageRead(storageHandle, offset, size, outputBuf) {
     write64(pkt + 0x30n, BigInt(offset));         // offset
     write64(pkt + 0x38n, BigInt(size));           // size
     var transport = Number(sendIPC(storageHandle, pkt)) >>> 0;
+
     if (transport !== 0) {
         // Read is command 0, so cmifReply() on an untouched request packet can
         // mistake the request's command ID for a successful SFCO result.
         return { error: transport, canonicalError: null,
             transport: transport, cmifError: null };
     }
+
     var reply = cmifReply(pkt);
     return { error: reply.result, canonicalError: reply.result & 0x3FFFFF,
         transport: transport, cmifError: reply.result };
@@ -89,13 +104,14 @@ function ipcStorageRead(storageHandle, offset, size, outputBuf) {
 // Writes `size` bytes from `inputBuf` to `offset` and returns the CMIF result.
 // This is a low-level primitive: callers must validate the target and keep
 // their own before/after snapshots and restoration logic.
+
+
 function ipcStorageWrite(storageHandle, offset, inputBuf, size) {
     var writeOffset = BigInt(offset);
     var inputAddress = BigInt(inputBuf);
     var writeSize = BigInt(size);
-    if (writeOffset < 0n || writeOffset >= (1n << 63n) ||
-        inputAddress < 0n || inputAddress >= (1n << 39n) ||
-        writeSize <= 0n || writeSize > 0xFFFFFFFFFn) {
+
+    if (isInvalidStorageWriteRange(writeOffset, inputAddress, writeSize)) {
         return { error: 0xFFFFFFFF, canonicalError: 0xFFFFFFFF };
     }
 
@@ -130,6 +146,16 @@ function cloneFsSession(sourceHandle) {
     ]);
     sendIPC(sourceHandle, pkt);
     var reply = cmifReply(pkt);
-    if (reply.result !== 0 || reply.moves.length === 0) return 0;
+
+    if (reply.result !== 0 || reply.moves.length === 0) {
+        return 0;
+    }
+
     return reply.moves[0];
+}
+
+function isInvalidStorageWriteRange(writeOffset, inputAddress, writeSize) {
+    return writeOffset < 0n || writeOffset >= (1n << 63n) ||
+        inputAddress < 0n || inputAddress >= (1n << 39n) ||
+        writeSize <= 0n || writeSize > 0xFFFFFFFFFn;
 }
