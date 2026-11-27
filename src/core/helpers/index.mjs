@@ -5,9 +5,6 @@ import {
   hasByteDifferent,
   hasByteDifferentFast,
   ipcGetEntryTypeRawBytes,
-  pad2,
-  padRight,
-  formatWaveSummaryLine,
   readFsAddressBytes,
   readHexBytes,
   bytesToHex,
@@ -29,7 +26,7 @@ import {
   discoverMetadataAnchors,
   qualifyMetadataPage,
   verifyAddressCandidate
-} from "./discovery.mjs";
+} from "./metadata-discovery.mjs";
 
 import {
   inspectCandidateCacheAlias,
@@ -70,9 +67,6 @@ export function createFspIdentityHelpers(options = {}) {
     recordRootDomainCandidate,
     readFsAddressBytes,
     inspectRootBackend,
-    pad2,
-    padRight,
-    formatWaveSummaryLine,
     readHexBytes,
     bytesToHex,
     ipcGetEntryTypeRawBytes,

@@ -11,7 +11,11 @@ function getMountHandle(name) {
     write64(accOut, 0n);
     const r = call_rop(F_FindMount, accOut, nameBuf);
     const a = read64(accOut);
-    if (r !== 0n || a === 0n) return null;
+
+    if (r !== 0n || a === 0n) {
+        return null;
+    }
+
     const impl    = read64(a + 0x28n);
     const service = read64(impl + 0x10n);
     const objId   = Number(read32(service + 0x18n)) >>> 0;

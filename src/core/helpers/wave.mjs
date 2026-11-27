@@ -40,14 +40,14 @@ const {
 // W9's sequential sends let the guards/trigger fire.
 export function buildPlans(input) {
     const config = input.config;
-    let REQ = input.REQ;
-    let clearPkt = input.clearPkt;
-    let gates = input.gates;
-    let pinPkt = input.pinPkt;
-    let prePkt = input.prePkt;
-    let roleHandles = input.roleHandles;
-    let rootSession = input.rootSession;
-    let triggerBuf = input.triggerBuf;
+    const REQ = input.REQ;
+    const clearPkt = input.clearPkt;
+    const gates = input.gates;
+    const pinPkt = input.pinPkt;
+    const prePkt = input.prePkt;
+    const roleHandles = input.roleHandles;
+    const rootSession = input.rootSession;
+    const triggerBuf = input.triggerBuf;
     var plans = [];
 
     for (var i = 0; i < 13; i++) {
@@ -125,8 +125,7 @@ export function buildPlans(input) {
             steps.push(SIGNAL(gates.groupReleasedGate));
         }
 
-        if (i === 0 || (i >= 2 && i <= 8) ||
-            i === 10 || i === 11) {
+        if (isScheduledWorker(i)) {
             steps.push(SETB(gates.completedFlag, 1));
             steps.push(SETB(gates.roleDoneFlags + BigInt(i), 1));
         }
@@ -137,32 +136,39 @@ export function buildPlans(input) {
     return plans;
 }
 
+
+
 export function configureProfile(profile, input) {
     const config = input.config;
-    let REQ = input.REQ;
-    let SCRATCH_DIR = input.SCRATCH_DIR;
-    let extentTotal = input.extentTotal;
-    let fragmentBufs = input.fragmentBufs;
-    let segments = input.segments;
-    let selectedDir = input.selectedDir;
-    let triggerBuf = input.triggerBuf;
+    const REQ = input.REQ;
+    const SCRATCH_DIR = input.SCRATCH_DIR;
+    const extentTotal = input.extentTotal;
+    const fragmentBufs = input.fragmentBufs;
+    const segments = input.segments;
+    const selectedDir = input.selectedDir;
+    const triggerBuf = input.triggerBuf;
     var payload = new Array(extentTotal);
     var positive = profile === "positive";
-    for (var i = 0; i < extentTotal; i++) payload[i] = positive ? 0x42 : 0x2F;
+    for (var i = 0; i < extentTotal; i++) {
+        payload[i] = positive ? 0x42 : 0x2F;
+    }
     payload[extentTotal - 1] = 0;
 
     if (positive) {
-        for (var fs = config.POSITIVE_FILL_SEGMENT; fs < 0x2340; fs += config.POSITIVE_FILL_SEGMENT + 1)
+        for (var fs = config.POSITIVE_FILL_SEGMENT; fs < 0x2340; fs += config.POSITIVE_FILL_SEGMENT + 1) {
             payload[fs] = 0x2F;
+        }
         writeIntoPayload(payload, selectedDir, 0x2340);
-        for (var i = 0x2340 + selectedDir.length; i < config.EXTENT_SIZE; i++)
+        for (var i = 0x2340 + selectedDir.length; i < config.EXTENT_SIZE; i++) {
             payload[i] = 0x2F;
+        }
         writeIntoPayload(payload, "/..\\", 0);
     } else if (profile === "extent-absent" || profile === "extent-present") {
         writeIntoPayload(payload, SCRATCH_DIR + "/", 0);
-        for (var i = 0; i < segments.length; i++)
+        for (var i = 0; i < segments.length; i++) {
             writeIntoPayload(payload, "/" + segments[i] + "/",
                 (i + 1) * config.SLOT_SIZE);
+        }
         var basename = profile === "extent-absent" ? "SPAN_ABSENT" : "SPAN_MARKER";
         writeIntoPayload(payload, basename, config.EXTENT_SIZE - basename.length);
     } else {
@@ -170,14 +176,17 @@ export function configureProfile(profile, input) {
     }
 
     var pieces = [];
-    for (var at = 0; at < payload.length; at += config.SLOT_SIZE)
+    for (var at = 0; at < payload.length; at += config.SLOT_SIZE) {
         pieces.push(payload.slice(at, Math.min(at + config.SLOT_SIZE, payload.length)));
-    for (var i = 0; i < pieces[0].length; i++)
+    }
+    for (var i = 0; i < pieces[0].length; i++) {
         write8(triggerBuf + BigInt(i), BigInt(pieces[0][i]));
+    }
     for (var piece = 1; piece < pieces.length; piece++) {
-        for (var k = 0; k < pieces[piece].length; k++)
+        for (var k = 0; k < pieces[piece].length; k++) {
             write8(fragmentBufs[piece - 1] + BigInt(k),
                 BigInt(pieces[piece][k]));
+        }
         writeXDesc(REQ[piece + 1], 8, fragmentBufs[piece - 1],
             pieces[piece].length);
     }
@@ -186,27 +195,33 @@ export function configureProfile(profile, input) {
 
 export function configurePayload(tailBytes, input) {
     const config = input.config;
-    let REQ = input.REQ;
-    let fragmentBufs = input.fragmentBufs;
-    let triggerBuf = input.triggerBuf;
+    const REQ = input.REQ;
+    const fragmentBufs = input.fragmentBufs;
+    const triggerBuf = input.triggerBuf;
     var payloadLen = config.MARKER_OFFSET + tailBytes.length + 1;
     var payload = new Array(payloadLen);
-    for (var i = 0; i < payloadLen; i++) payload[i] = 0x42;
+    for (var i = 0; i < payloadLen; i++) {
+        payload[i] = 0x42;
+    }
     payload[0] = 0x2F; payload[1] = 0x2E; payload[2] = 0x2E; payload[3] = 0x5C;
-    for (var i = 0; i < tailBytes.length; i++)
+    for (var i = 0; i < tailBytes.length; i++) {
         payload[config.MARKER_OFFSET + i] = tailBytes[i];
+    }
     payload[payloadLen - 1] = 0;
 
     var pieces = [];
-    for (var at = 0; at < payload.length; at += config.SLOT_SIZE)
+    for (var at = 0; at < payload.length; at += config.SLOT_SIZE) {
         pieces.push(payload.slice(at, Math.min(at + config.SLOT_SIZE, payload.length)));
+    }
 
-    for (var i = 0; i < pieces[0].length; i++)
+    for (var i = 0; i < pieces[0].length; i++) {
         write8(triggerBuf + BigInt(i), BigInt(pieces[0][i]));
+    }
     for (var piece = 1; piece < pieces.length; piece++) {
-        for (var k = 0; k < pieces[piece].length; k++)
+        for (var k = 0; k < pieces[piece].length; k++) {
             write8(fragmentBufs[piece - 1] + BigInt(k),
                 BigInt(pieces[piece][k]));
+        }
         writeXDesc(REQ[piece + 1], 8, fragmentBufs[piece - 1],
             pieces[piece].length);
     }
@@ -214,12 +229,13 @@ export function configurePayload(tailBytes, input) {
 }
 
 export function writeIntoPayload(payload, text, offset) {
-    for (var i = 0; i < text.length; i++)
+    for (var i = 0; i < text.length; i++) {
         payload[offset + i] = text.charCodeAt(i);
+    }
 }
 
 export function checkPathPairQuiet(path0, size0, path1, size1, input) {
-    let savedHandle = input.savedHandle;
+    const savedHandle = input.savedHandle;
     var controlPkt = allocPage(0x2000);
     var p0 = allocPage(0x1000);
     var p1 = allocPage(0x1000);
@@ -233,23 +249,31 @@ export function checkPathPairQuiet(path0, size0, path1, size1, input) {
     var result = transport === 0
         ? Number(cmifReply(controlPkt).result) >>> 0 : 0xFFFFFFFF;
     var ok = transport === 0 && result === 0x202;
-    if (input.returnDiagnostics === true)
+
+    if (input.returnDiagnostics === true) {
         return {ok: ok, transport: transport, result: result};
+    }
+
     return ok;
 }
 
 function snapshotRenamePathBuffers(pathBuffers) {
-    if (!pathBuffers) return null;
+    if (!pathBuffers) {
+        return null;
+    }
+
     var names = ["fillerSource", "fillerDestination",
         "guardSource", "guardDestination"];
     var snapshots = Object.create(null);
     for (var ni = 0; ni < names.length; ni++) {
         var name = names[ni];
         var spec = pathBuffers[name];
+
         if (!spec || spec.address == null || !Number.isFinite(spec.size)) {
             snapshots[name] = {available: false};
             continue;
         }
+
         var hash = 0x811C9DC5;
         var firstNul = -1;
         var firstDiff = null;
@@ -260,15 +284,22 @@ function snapshotRenamePathBuffers(pathBuffers) {
                 var byte = (word >>> (byteIndex * 8)) & 0xFF;
                 var absoluteIndex = offset + byteIndex;
                 hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
-                if (byte === 0 && firstNul < 0) firstNul = absoluteIndex;
-                var expectedByte = null;
-                if (typeof spec.expected === "string") {
-                    if (absoluteIndex < spec.expected.length)
-                        expectedByte = spec.expected.charCodeAt(absoluteIndex);
-                    else if (absoluteIndex === spec.expected.length &&
-                        spec.expected.length < spec.size)
-                        expectedByte = 0;
+
+                if (byte === 0 && firstNul < 0) {
+                    firstNul = absoluteIndex;
                 }
+
+                var expectedByte = null;
+
+                if (typeof spec.expected === "string") {
+                    if (absoluteIndex < spec.expected.length) {
+                        expectedByte = spec.expected.charCodeAt(absoluteIndex);
+                    } else if (absoluteIndex === spec.expected.length &&
+                        spec.expected.length < spec.size) {
+                        expectedByte = 0;
+                    }
+                }
+
                 if (expectedByte !== null && byte !== expectedByte &&
                     firstDiff === null) {
                     firstDiff = {offset: absoluteIndex,
@@ -289,7 +320,10 @@ function snapshotRenamePathBuffers(pathBuffers) {
 }
 
 function snapshotRenameDescriptors(REQ, pathBuffers, workerRoles) {
-    if (!REQ || !pathBuffers) return null;
+    if (!REQ || !pathBuffers) {
+        return null;
+    }
+
     var allRoles = [
         {role: 7, first: "fillerSource", second: "fillerDestination"},
         {role: 8, first: "fillerSource", second: "fillerDestination"},
@@ -338,7 +372,11 @@ function snapshotRenameDescriptors(REQ, pathBuffers, workerRoles) {
             };
             descriptor.matchesExpected = Boolean(spec &&
                 word0 === expectedWord0 && word1 === expectedWord1);
-            if (!descriptor.matchesExpected) allMatch = false;
+
+            if (!descriptor.matchesExpected) {
+                allMatch = false;
+            }
+
             record.descriptors.push(descriptor);
         }
         output.push(record);
@@ -354,18 +392,21 @@ export function captureRenameInputState(REQ, pathBuffers, workerRoles) {
 }
 
 export function queryCanaryHealth(input) {
-    let canaryPath = input.canaryPath;
-    let savedHandle = input.savedHandle;
-    let setupPath = input.setupPath;
-    let setupPkt = input.setupPkt;
+    const canaryPath = input.canaryPath;
+    const savedHandle = input.savedHandle;
+    const setupPath = input.setupPath;
+    const setupPkt = input.setupPkt;
     writeStr(setupPath, canaryPath);
     prepPacket(setupPkt, (4 | (1 << 16)) >>> 0, 8, []);
     writeXDesc(setupPkt, 8, setupPath, canaryPath.length + 1);
     write32(setupPkt + 0x10n, 0x49434653n);
     write32(setupPkt + 0x18n, 7n);
     var transport = Number(sendIPC(savedHandle, setupPkt)) >>> 0;
-    if (transport !== 0)
+
+    if (transport !== 0) {
         return { transport: transport, result: 0xFFFFFFFF, type: -1 };
+    }
+
     var reply = cmifReply(setupPkt);
     var type = reply.result === 0
         ? (Number(read32(setupPkt + BigInt(reply.data))) >>> 0) : -1;
@@ -375,16 +416,27 @@ export function queryCanaryHealth(input) {
 export function nulWrites(desired) {
     var last = -1;
     for (var i = desired.length - 1; i >= 0; i--) {
-        if (desired[i] !== 0) { last = i; break; }
+        if (desired[i] !== 0) {
+            last = i;
+            break;
+        }
     }
-    if (last + 1 >= desired.length) throw new Error("nulWrites: needs trailing zero");
+
+    if (last + 1 >= desired.length) {
+        throw new Error("nulWrites: needs trailing zero");
+    }
+
     var ends = [last + 1];
     for (var end = last; end >= 0; end--) {
-        if (desired[end] === 0) ends.push(end);
+        if (desired[end] === 0) {
+            ends.push(end);
+        }
     }
     return ends.map(function(end) {
         var bytes = [];
-        for (var i = 0; i < end; i++) bytes.push(desired[i] || 0x42);
+        for (var i = 0; i < end; i++) {
+            bytes.push(desired[i] || 0x42);
+        }
         return { end: end, bytes: bytes };
     });
 }
@@ -393,25 +445,26 @@ export function nulWrites(desired) {
 
 export function analyzeWave(profile, wave, waveData, group, createPinThisWave, input) {
     const config = input.config;
-    let REQ = input.REQ;
-    let clearPkt = input.clearPkt;
-    let clearSendIndex = input.clearSendIndex;
-    let gates = input.gates;
+    const REQ = input.REQ;
+    const clearPkt = input.clearPkt;
+    const clearSendIndex = input.clearSendIndex;
+    const gates = input.gates;
     let pinFirstWaveQualified = input.pinFirstWaveQualified;
     let pinHandle = input.pinHandle;
-    let pinPkt = input.pinPkt;
-    let pinSendIndex = input.pinSendIndex;
-    let pktBuf = input.pktBuf;
-    let prePkt = input.prePkt;
-    let preSendIndex = input.preSendIndex;
-    let rootSession = input.rootSession;
-    let sendIndices = input.sendIndices;
-    let abortControlCanonical = input.abortControlCanonical;
-    let canaryPath = input.canaryPath;
-    let savedHandle = input.savedHandle;
-    let setupPath = input.setupPath;
-    let setupPkt = input.setupPkt;
+    const pinPkt = input.pinPkt;
+    const pinSendIndex = input.pinSendIndex;
+    const pktBuf = input.pktBuf;
+    const prePkt = input.prePkt;
+    const preSendIndex = input.preSendIndex;
+    const rootSession = input.rootSession;
+    const sendIndices = input.sendIndices;
+    const abortControlCanonical = input.abortControlCanonical;
+    const canaryPath = input.canaryPath;
+    const savedHandle = input.savedHandle;
+    const setupPath = input.setupPath;
+    const setupPkt = input.setupPkt;
     var renameInputDiagnostics = null;
+
     if (input.renamePathBuffers && input.renameInputBefore) {
         var renameBufferAfter = snapshotRenamePathBuffers(
             input.renamePathBuffers);
@@ -423,12 +476,16 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
             var bufferName = renameBufferNames[rbi];
             var beforeBuffer = input.renameInputBefore.buffers?.[bufferName];
             var afterBuffer = renameBufferAfter?.[bufferName];
+
             if (!beforeBuffer?.available || !afterBuffer?.available) {
                 unexpectedRenameBuffers.push(bufferName + ":unavailable");
                 continue;
             }
-            if (beforeBuffer.hash !== afterBuffer.hash)
+
+            if (beforeBuffer.hash !== afterBuffer.hash) {
                 changedRenameBuffers.push(bufferName);
+            }
+
             if (!beforeBuffer.matchesExpected || !afterBuffer.matchesExpected) {
                 var mismatch = !afterBuffer.matchesExpected
                     ? afterBuffer.firstDiff : beforeBuffer.firstDiff;
@@ -448,14 +505,18 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
             buffersMatchExpected: unexpectedRenameBuffers.length === 0
         };
     }
+
     var canonicalResultCode = function(result) {
         var raw = Number(result) >>> 0;
         return raw === 0xFFFFFFFF ? raw : raw & 0x3FFFFF;
     };
     var spans = collectSpans(waveData.frames, sendIndices, config.roleLabels);
     var trigSpan = null;
-    for (var si = 0; si < spans.length; si++)
-        if (spans[si].name === "trigger") trigSpan = spans[si];
+    for (var si = 0; si < spans.length; si++) {
+        if (spans[si].name === "trigger") {
+            trigSpan = spans[si];
+        }
+    }
     var overlap = qualifyOverlap(spans, trigSpan, config.overlapRoles,
         config.throughRoles, config.heldRoles);
 
@@ -470,6 +531,7 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
 
     var pinSent = roleSendCode(waveData.frames, 9, pinSendIndex) === 0;
     var pinReply;
+
     if (pinSent) {
         pinReply = cmifReply(pinPkt);
     } else {
@@ -478,16 +540,22 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
 
     var pinShapeOk = pinReply.result === 0 && (!createPinThisWave ||
         (pinReply.copies.length === 0 && pinReply.moves.length === 1));
+
     if (createPinThisWave && pinShapeOk) {
         pinHandle = pinReply.moves[0];
     }
 
     if (createPinThisWave && !pinShapeOk) {
-        for (var ph = 0; ph < pinReply.moves.length; ph++) closeHandle(pinReply.moves[ph]);
-        for (var ph = 0; ph < pinReply.copies.length; ph++) closeHandle(pinReply.copies[ph]);
+        for (var ph = 0; ph < pinReply.moves.length; ph++) {
+            closeHandle(pinReply.moves[ph]);
+        }
+        for (var ph = 0; ph < pinReply.copies.length; ph++) {
+            closeHandle(pinReply.copies[ph]);
+        }
     }
 
     var clearReply;
+
     if (roleSendCode(waveData.frames, 9, clearSendIndex) === 0) {
         clearReply = cmifReply(clearPkt);
     } else {
@@ -495,6 +563,7 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
     }
 
     var preReply;
+
     if (roleSendCode(waveData.frames, 9, preSendIndex) === 0) {
         preReply = cmifReply(prePkt);
     } else {
@@ -502,10 +571,12 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
     }
 
     var preStats = null;
+
     if (preReply.result === 0) {
         preStats = [];
-        for (var pi = 0; pi < 16; pi++)
+        for (var pi = 0; pi < 16; pi++) {
             preStats.push(Number(read64(prePkt + BigInt(preReply.data + pi * 8))));
+        }
     }
 
     var afterStats = readAllocationCounters(rootSession, pktBuf);
@@ -529,10 +600,17 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
     // server-load samples at the critical moment. The TICK steps around each
     // SEND already store the timestamps, so this only reads them back.
     var probeDurationUs = function(sendIndex) {
-        if (sendIndex < 0) return null;
+        if (sendIndex < 0) {
+            return null;
+        }
+
         var start = readFrameResult(waveData.frames[9].frame, sendIndex - 1);
         var end = readFrameResult(waveData.frames[9].frame, sendIndex + 1);
-        if (start === FRAME_SENTINEL || end === FRAME_SENTINEL) return null;
+
+        if (start === FRAME_SENTINEL || end === FRAME_SENTINEL) {
+            return null;
+        }
+
         return ticksToUs(end - start);
     };
     var pinPersistentBytes = createPinThisWave && afterStats && group.before
@@ -545,9 +623,12 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
             group.before[5]) <= config.HEAP_JITTER_BYTES);
 
     var sendCodes = [];
-    for (var ci = 0; ci < sendIndices.length; ci++)
+    for (var ci = 0; ci < sendIndices.length; ci++) {
         sendCodes.push(roleSendCode(waveData.frames, ci, sendIndices[ci]));
-    var transportOk = sendCodes.filter(function(c) { return c === 0; }).length;
+    }
+    var transportOk = sendCodes.filter(function(c) {
+        return c === 0;
+    }).length;
     var resultAt = function(index) {
         if (sendCodes[index] !== 0) {
             return 0xFFFFFFFF;
@@ -556,7 +637,10 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
         return Number(cmifReply(REQ[index]).result) >>> 0;
     };
     var typeAt = function(index, result) {
-        if (result !== 0 || sendCodes[index] !== 0) return -1;
+        if (result !== 0 || sendCodes[index] !== 0) {
+            return -1;
+        }
+
         var reply = cmifReply(REQ[index]);
         return Number(read32(REQ[index] + BigInt(reply.data))) >>> 0;
     };
@@ -589,17 +673,26 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
     var pinEndMarginUs = pinWindowMeasured
         ? ticksToUs(canaryEnd - pinEnd) : null;
 
-    if (createPinThisWave)
+    if (createPinThisWave) {
         pinFirstWaveQualified = pinShapeOk && pinWindowOk && pinCostOk && restored;
+    }
 
     var changedPaths = [];
-    if (canaryResult !== 0 || canaryType !== 1) changedPaths.push("canary");
-    for (var fi = 0; fi < fillerResults.length; fi++)
-        if (canonicalResultCode(fillerResults[fi]) !== 0x202)
+
+    if (canaryResult !== 0 || canaryType !== 1) {
+        changedPaths.push("canary");
+    }
+
+    for (var fi = 0; fi < fillerResults.length; fi++) {
+        if (canonicalResultCode(fillerResults[fi]) !== 0x202) {
             changedPaths.push(config.roleLabels[fillerRoles[fi]]);
-    for (var gi = 0; gi < guardResults.length; gi++)
-        if (canonicalResultCode(guardResults[gi]) !== 0x202)
+        }
+    }
+    for (var gi = 0; gi < guardResults.length; gi++) {
+        if (canonicalResultCode(guardResults[gi]) !== 0x202) {
             changedPaths.push("guard" + gi);
+        }
+    }
 
     var selectedMarker = triggerResult === 0 && triggerType === 1;
     var observedCanaryRedirect = canaryResult === 0 && canaryType === 0 &&
@@ -767,4 +860,9 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
         pinHandle: pinHandle,
         pinFirstWaveQualified: pinFirstWaveQualified
     };
+}
+
+function isScheduledWorker(roleIndex) {
+    return roleIndex === 0 || (roleIndex >= 2 && roleIndex <= 8) ||
+        roleIndex === 10 || roleIndex === 11;
 }

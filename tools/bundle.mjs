@@ -80,7 +80,11 @@ export async function buildPayload({
 
     let result = await build(minify);
     let payload = makePayload(result.outputFiles[0].text, apiEntries);
-    if (!debug) payload = await minifyWhitespace(payload);
+
+    if (!debug) {
+        payload = await minifyWhitespace(payload);
+    }
+
     let bundleMinified = minify && !debug;
 
     if (!debug && !bundleMinified &&
@@ -93,10 +97,12 @@ export async function buildPayload({
     }
 
     const bytes = Buffer.byteLength(payload, "utf8");
-    if (bytes > MAX_PAYLOAD_BYTES)
+
+    if (bytes > MAX_PAYLOAD_BYTES) {
         throw new Error(debug
             ? "unminified debug payload exceeds the 500 KB loader limit"
             : "bundled payload exceeds the 500 KB loader limit");
+    }
 
     const modules = Object.keys(result.metafile.inputs)
         .filter(file => !file.includes("node_modules"))
@@ -140,8 +146,9 @@ export function coreBindingNames() {
         // be exposed to the ESM bundle without changing those legacy modules.
         const declaration =
             /^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)|^(?:var|let|const)\s+([A-Za-z_$][\w$]*)/gm;
-        for (const match of source.matchAll(declaration))
+        for (const match of source.matchAll(declaration)) {
             names.add(match[1] || match[2]);
+        }
     }
     return [...names];
 }

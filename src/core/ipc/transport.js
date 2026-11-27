@@ -7,11 +7,24 @@
 //   tag1 = HIPC word1 (raw_words + flags)
 //   words = [[offset, value], ...] - additional u32 writes
 function prepPacket(buf, tag0, tag1, words) {
-    for (let i = 0n; i < 0x200n; i += 8n) write64(buf + i, 0n);
+    for (let i = 0n; i < 0x200n; i += 8n) {
+        write64(buf + i, 0n);
+    }
     write32(buf, BigInt(tag0 >>> 0));
     write32(buf + 4n, BigInt(tag1 >>> 0));
-    for (const [off, v] of words)
+    for (const [off, v] of words) {
         write32(buf + BigInt(off), BigInt(v >>> 0));
+    }
+}
+
+// Write the header of a type-2 domain request. Such a request addresses one
+// object of the session's domain table (word 0x14); the command word at 0x18
+// is left zero so the caller can decide which command it sends.
+function writeDomainRequestHeader(buf, objectId) {
+    prepPacket(buf, 4, 8, []);
+    write8(buf + 0x10n, 2n);
+    write32(buf + 0x14n, BigInt(objectId));
+    write32(buf + 0x1Cn, 0n);
 }
 
 // Write an X (pointer) buffer descriptor at the given offset.
