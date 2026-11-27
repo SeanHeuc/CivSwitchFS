@@ -160,12 +160,9 @@ export async function run() {
                     : "Normal logging enabled.");
             },
             onDebugMode() {
-                // Holding R1 while choosing Load Game is the opt-in debug
-                // run. It does not change the verified verbose collection
-                // (that stays on for the heap), only how much of it is shown.
+                // The shared debug-input helper already set the flag and
+                // printed the debug line. Keep this callback for the latch.
                 globalThis.__AUTOLOADER_DEBUG__ = true;
-                queueVerbosityMessage(
-                    "Debug mode: R1 (nav-shell-next) pressed; overlay detail is shown.");
             },
             onStop() {
                 if (runControl.stopRequested) return;

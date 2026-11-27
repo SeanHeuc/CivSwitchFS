@@ -1,3 +1,5 @@
+import {installDebugInput} from "../../../../packages/userland/lib/debug-input.mjs";
+
 // Render logs in one styled pre and forward them to persistence when available.
 const MAX_VISIBLE_LOG_LINES = 100;
 let clearCurrentVisualLog = function () {};
@@ -260,23 +262,6 @@ export function installRunInputControls({
         if (!isFinished) requestToggleVerbose();
     }
 
-    function onNavigateInput(event) {
-        if (disposed) return;
-        const detail = event.detail || {};
-        // R1 is the game's shell "next" navigation (InputNavigationAction
-        // SHELL_NEXT = 64); L1 is "previous". The probe confirmed these names
-        // and that the Gamepad API returns zero pads in this payload.
-        if (detail.name !== "nav-shell-next") return;
-        const status = detail.status;
-        const isStart = status === statuses.START ||
-            status === statuses.HOLD ||
-            String(status).toLowerCase() === "start" ||
-            String(status).toLowerCase() === "hold";
-        if (!isStart) return;
-        consume(event);
-        requestDebugMode();
-    }
-
     function onEngineInput(event) {
         if (disposed) return;
         const detail = event.detail || {};
@@ -361,7 +346,11 @@ export function installRunInputControls({
     }
 
     window.addEventListener("engine-input", onEngineInput, true);
-    window.addEventListener("navigate-input", onNavigateInput, true);
+    // Same R1 debug input as stage one. Non-blocking: the run starts now and
+    // the mode turns on when R1 is seen. The helper prints the debug line.
+    const detachDebugInput = installDebugInput(function () {
+        requestDebugMode();
+    });
 
     inputTimer = setInterval(pollGamepad, 40);
 
@@ -375,7 +364,7 @@ export function installRunInputControls({
             disposed = true;
             if (inputTimer !== null) clearInterval(inputTimer);
             window.removeEventListener("engine-input", onEngineInput, true);
-            window.removeEventListener("navigate-input", onNavigateInput, true);
+            detachDebugInput();
         }
     };
     return controls;
