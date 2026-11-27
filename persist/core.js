@@ -10,9 +10,29 @@
 
     // R1 at Load Game selects the debug run. The Load Game menu may consume
     // the press before this payload starts, so the intended gesture is to tap
-    // R1 repeatedly until the panel appears. Poll a short window before the
-    // panel replaces the game's UI; the gamepad and engine-input handlers catch
-    // a press after the panel too. R1 is standard gamepad button 5.
+    // R1 repeatedly until the panel appears. The game's own engine-input events
+    // are attached here, before the panel, and the gamepad poll runs for a
+    // short window; the later handlers catch a press after the panel too.
+    function isDebugInput(name) {
+        name = String(name || "").toLowerCase();
+        return name.indexOf("r1") !== -1 ||
+            name.indexOf("shoulder") !== -1 ||
+            name.indexOf("bumper") !== -1 ||
+            name === "rb" || name === "button-r" || name === "gamepad-r" ||
+            name === "shell-action-3" || name === "shell-action-4";
+    }
+    try {
+        globalThis.window.addEventListener("engine-input", function (event) {
+            const name = event && event.detail && event.detail.name;
+            if (!isDebugInput(name) || globalThis.__AUTOLOADER_DEBUG__ === true)
+                return;
+            globalThis.__AUTOLOADER_DEBUG__ = true;
+            try {
+                if (typeof globalThis.log === "function")
+                    globalThis.log("\u000f:Debug mode: R1 pressed.");
+            } catch (ignored) {}
+        }, true);
+    } catch (ignored) {}
     try {
         const deadline = Date.now() + 500;
         while (Date.now() < deadline) {

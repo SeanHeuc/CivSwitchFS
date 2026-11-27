@@ -309,10 +309,10 @@ export function installRunInputControls({
         // presses it after the panel appears. The exact name varies, so match
         // the common spellings.
         if (name.indexOf("r1") !== -1 ||
-            name.indexOf("rightshoulder") !== -1 ||
-            name.indexOf("right-shoulder") !== -1 ||
-            name === "rb" || name === "rightbumper" ||
-            name === "bumper-right") {
+            name.indexOf("shoulder") !== -1 ||
+            name.indexOf("bumper") !== -1 ||
+            name === "rb" || name === "button-r" || name === "gamepad-r" ||
+            name === "shell-action-3" || name === "shell-action-4") {
             handleEngineDebug(event);
             return;
         }
