@@ -35,6 +35,10 @@ var CachePlan = (function() {
 
 
 
+    /**
+     * Find a negative signed offset whose bytes satisfy path and UTF-8 constraints.
+     * @returns {{offset: bigint, bytes: number[]} | null} Encoded value, or null when no encoding fits.
+     */
     function encodeSignedCacheOffset(bias, bucketCount, deadline, options) {
         var opts = settings(options);
         var blockSize = opts.controlSize;
@@ -145,6 +149,10 @@ var CachePlan = (function() {
 
 
 
+    /**
+     * Build and validate the cache-header bytes that map an IStorage read to `target`.
+     * @returns {object} Validated mapping plan, including the encoded cache-header bytes.
+     */
     function buildSignedCachePlan(target, storageSize, cycle, options) {
         var opts = settings(options);
         var block = opts.controlSize;
@@ -213,6 +221,10 @@ var CachePlan = (function() {
         throw new Error("No signed cache encoding fits measured IStorage");
     }
 
+    /**
+     * Extend a verified target mapping downward by a cache-cycle-aligned prefix.
+     * The returned lower window is a proposal; callers must verify it before relying on it.
+     */
     function buildLowerWindowPlan(target, storageSize, cycle, pointers,
                                   options) {
         var opts = settings(options);

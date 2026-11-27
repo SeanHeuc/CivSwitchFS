@@ -16,25 +16,20 @@ const {
     openContentStorage
 } = coreRuntime;
 
-// ── Cleanup and retirement (S21–S22) ────────────────────────────────────────
-//
-// Safety model — two states, two recovery paths:
-//
-// State A (alias only, no IStorage::Write done):
-//   The cache entry is CLEAN from fsp-srv's perspective. The race wrote
-//   bytes into the entry's header via path normalization, but fsp-srv's
-//   internal dirty tracking was never updated.
-//   → Recovery: invalidate the full storage range, then verify the original
-//     bytes on a fresh IStorage handle before allowing retry or restart.
-//
-// State B (retained endpoint active, IStorage::Write done):
-//   The IStorage::Write calls for PID promotion went through fsp-srv's
-//   normal write path, which marks the entry as dirty internally.
-//   → Recovery: verify the retained endpoint's zero-count layout and close
-//     its candidate storage handle. Do not invalidate this dirty entry.
-//   → If endpoint retirement fails: STOP. Do NOT retry; its state is unknown.
-//
-// The retainedEndpointActive flag distinguishes the two states.
+/*
+ * Safety model — two states, two recovery paths:
+ *
+ * State A (alias only, no IStorage::Write): the cache entry is clean from
+ * fsp-srv's perspective. Invalidate the full storage range, then verify the
+ * original bytes through a fresh IStorage handle before retrying or restarting.
+ *
+ * State B (retained endpoint active, IStorage::Write done): PID promotion
+ * dirtied the entry through the normal write path. Verify the endpoint's
+ * zero-count layout and close its storage handle; never invalidate it. If
+ * retirement fails, stop without retrying because the state is unknown.
+ *
+ * `retainedEndpointActive` selects the recovery path.
+ */
 
 // Canonical unsafe-state verdict. Every site prints the same action
 // block so the instruction is identical wherever the warning appears.
@@ -325,6 +320,10 @@ export async function retireCandidateCacheAndClose({
         failureReason: retirementFailureReason};
 }
 
+/**
+ * Clean scratch files and close attempt-owned handles after workers are safe.
+ * The legacy `ok` field is always true; `cleanupVerified` carries the actual verdict.
+ */
 export async function cleanupScratchAndHandles({
     SCRATCH_DIR,
     auxiliaryStorageHandle,

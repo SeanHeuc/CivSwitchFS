@@ -33,11 +33,6 @@ const {
 
 // ── Wave planning and configuration ───────────────────────────────────────
 
-// Workers are pinned to one core with decreasing priorities so
-// dispatch order is deterministic. roleDelays are kept so server-side
-// processing overlaps correctly: without them, all 10 initial requests
-// arrive as a burst and the server finishes the quick ones before
-// W9's sequential sends let the guards/trigger fire.
 export function buildPlans(input) {
     const config = input.config;
     const REQ = input.REQ;
@@ -67,7 +62,7 @@ export function buildPlans(input) {
             steps.push(SLEEP(config.roleDelays[i]));
         }
 
-        // W10-W11 (guards): gate-based, same as timed.
+        // W10-W11 (guards): wait for release, then apply their configured delays.
         if (i >= 10 && i < 12) {
             steps.push(WAIT(gates.groupReleasedGate));
             steps.push(SLEEP(config.guardDelays[i - 10]));

@@ -200,10 +200,8 @@ var RootLayout = (function() {
             originalBlockOffset: blockOffset};
     }
 
-    // Layout-specific deltas are required inputs so a caller-owned root rule
-    // cannot silently become a Loader-target rule (or vice versa).
-
-
+    // Layout-specific deltas prevent a caller-owned root rule from silently
+    // becoming a Loader-target rule, or vice versa.
     function makeDomainCandidate(address, first, second, manager, options) {
         var opts = settings(options);
 

@@ -106,24 +106,23 @@ function frameArgSlot(frameAddr, count, stepIndex, argIndex) {
 
 // ── Frame backup and restore ─────────────────────────────────────
 
-// Build frames from plans, apply trigger abort-guard patches,
-// and save backups. Returns { frames, backups, pktBackups }.
-//
-// plans:    array of step arrays (from buildPlans)
-// packets:  array of REQ packet addresses
-// triggerBuf: address of the trigger's first slot buffer
-// sendIndices: array of 13 last-SEND step indices
+/**
+ * Build worker frames, patch trigger abort guards, and preserve pristine frame and packet copies.
+ * `sendIndices` contains the last SEND step for each of the 13 worker roles.
+ * @returns {{frames: object[], backups: bigint[], pktBackups: bigint[]}}
+ */
 function buildWaveFrames(plans, packets, triggerBuf, sendIndices) {
     var frames = plans.map(function(p) {
         return buildRawFrame(p);
     });
 
     // Trigger frame (role 12): wire abort-guard copy-to-length patches.
-    // Each abort-guard pair is MCPY(0n, flag, 4) followed by
-    // MCPY(triggerBuf, zeroByte, 0). The first MCPY's dst (0n) is
-    // patched to point at the second MCPY's length slot, so the
-    // sampled flag value becomes the copy length at runtime.
-    // Find them dynamically: any MCPY with dst === 0n is an abort-guard.
+    /* Each abort-guard pair is MCPY(0n, flag, 4) followed by
+     * MCPY(triggerBuf, zeroByte, 0). The first MCPY's dst (0n) is
+     * patched to point at the second MCPY's length slot, making the
+     * sampled flag value the copy length at runtime. Any MCPY with
+     * dst === 0n identifies one of these guards.
+     */
     var tf = frames[12].frame;
     var tc = frames[12].count;
     var triggerPlan = plans[12];

@@ -36,31 +36,10 @@ function extractRoleTimings(spans, trigSpan) {
 }
 
 // ── Diagnostic recorder ──────────────────────────────────────────
-//
-// Usage:
-//   var diag = createWaveDiag();
-//
-//   // inside wave loop (synchronous, no await):
-//   diag.record({
-//     waveId:          attempt,       // 0-based wave index
-//     profile:         "positive",    // wave profile name
-//     shapeCount:      10,            // overlap shape count (out of 10)
-//     marginUs:        1355.2,        // receive margin in microseconds (null if NA)
-//     canaryType:      1,             // 0=DIR, 1=file, 2+=err
-//     windowQualified: true,          // final window boolean
-//     rejections:      [],            // from checkWindow()
-//     postHealthy:     true,          // canary health after wave
-//     canaryRedirect:  false,         // actual redirect achieved
-//     verdict:         "miss",        // human-readable verdict string
-//     roleTimings:     timings,       // from extractRoleTimings()
-//     preReleaseUsed:  0x2810,        // bytes used before release (optional)
-//     triggerAborted:  false          // abort guard fired (optional)
-//   });
-//
-//   // after attempt:
-//   var lines = diag.report();
-//   for (var i = 0; i < lines.length; i++) await log(lines[i]);
-
+/**
+ * Collect per-wave telemetry without asynchronous work in the timing-critical path.
+ * @returns {{record: (entry: object) => void, count: () => number, raw: () => object[], report: () => string[]}}
+ */
 function createWaveDiag() {
     var records = [];
 

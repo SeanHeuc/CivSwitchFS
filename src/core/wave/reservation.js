@@ -53,13 +53,13 @@ function closeUnwrappedReservationGroup(sessionHandle, rootCopy,
     }
 }
 
-// Open a reservation group: fresh domain session + N cmd-1200 objects.
-// readerSession: an existing fsp-srv session for reading counters.
-// pktBuf: reusable packet buffer.
-// count: number of reservations (default 59).
-//
-// Returns: { ok, session, root, rootCopy, outer, reserved, failures[],
-//            before[], held[], allocationDelta, attempts, error? }
+/**
+ * Open and validate a fresh domain session containing `count` cmd-1200 reservations.
+ * @param {number} readerSession Session used to read allocation counters.
+ * @param {bigint} pktBuf Reusable IPC packet buffer.
+ * @param {number} [count=59] Number of reservations to create.
+ * @returns {object} Group handles, allocation counters, retry diagnostics, or an error.
+ */
 function openReservationGroup(readerSession, pktBuf, count) {
     count = count || 59;
     var expectedAllocation = count * 208;

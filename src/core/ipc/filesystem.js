@@ -43,11 +43,14 @@ function ipcGetEntryType(handle, path) {
     return { error: 0, type: Number(read32(buf + BigInt(reply.data))) >>> 0 };
 }
 
-// OpenDirectory (cmd 9) + ReadDirectory (IDirectory cmd 0).
-// Lists contents without opening files and returns {name, type, size} entries.
-// mode: 1=dirs only, 2=files only, 3=both
-// CloseHandle is attempted for the IDirectory here, before this function returns.
-// onDirectoryClose, when supplied, receives (result, error) from that close.
+/**
+ * List directory entries without opening files, then close the temporary IDirectory handle.
+ * @param {number} handle Filesystem handle.
+ * @param {string} path Directory path.
+ * @param {number} mode 1 for directories, 2 for files, or 3 for both.
+ * @param {(result: number, error: Error | null) => void} [onDirectoryClose] Receives the close outcome.
+ * @returns {object} Directory entries and IPC results.
+ */
 function ipcListDirectory(handle, path, mode, onDirectoryClose) {
     const IFS_CMD_OPEN_DIRECTORY = 9;
     const IDIRECTORY_CMD_READ = 0;
@@ -91,10 +94,10 @@ function ipcListDirectory(handle, path, mode, onDirectoryClose) {
             write64(outBuf + i, 0n);
         }
 
-        // Build the request with 1 B descriptor (bits 27:24 of word0)
-        //   word0: type=4, 0 X, 0 A, 1 B = 4 | (1 << 24)
-        //   After HIPC header: B descriptor (12 bytes) at +0x08
-        //   Then raw data with SFCI
+        /* Build a request with one B descriptor (bits 27:24 of word0):
+         * type=4, 0 X, 0 A, 1 B. The 12-byte descriptor follows the HIPC
+         * header at +0x08; raw data and SFCI follow it.
+         */
         var readBuf = allocPage(0x2000);
         for (var j = 0n; j < 0x200n; j += 8n) {
             write64(readBuf + j, 0n);

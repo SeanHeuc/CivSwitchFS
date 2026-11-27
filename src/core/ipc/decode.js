@@ -1,6 +1,8 @@
-// Parse a CMIF response (SFCO) from an IPC buffer.
-// Handles: special header (copy/move handles), descriptor skipping,
-// 16-byte alignment, SFCO magic + result + data offset.
+/**
+ * Parse an SFCO response, accounting for HIPC handles, descriptors, and alignment.
+ * @param {bigint} buf Address of the IPC buffer.
+ * @returns {{at: number, result: number, data: number, copies: number[], moves: number[]}}
+ */
 function cmifReply(buf) {
     const U32 = (o) => Number(read32(buf + BigInt(o))) >>> 0;
     const t0 = U32(0), t1 = U32(4);

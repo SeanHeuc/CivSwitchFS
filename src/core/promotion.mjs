@@ -25,6 +25,10 @@ const {
 
 // -- Entry point: orchestrate promotion and retain the verified session ------
 
+/**
+ * Promote a verified identity when all prerequisite address and root checks pass.
+ * Returns promotion status, updated cache-retirement state, and the retained-session cleanup callback.
+ */
 export async function runPromotionStep(input) {
     const {config, addressPlan, addressReadVerified, candidateHandle,
         domainSession, helpers, rootStageVerified,
@@ -70,6 +74,11 @@ export async function runPromotionStep(input) {
           promotionOutcome.retireRetainedEndpoint};
 }
 
+/**
+ * Write PID 1 to verified filesystem objects, then prove access by opening and listing User storage.
+ * Failed promotion is restored; successful promotion retains the domain session and memory endpoint.
+ * @returns {object} Promotion, verification, restoration, and retained-endpoint state.
+ */
 export async function runPromotionAndUserStorageProbe(input) {
     const {config, addressPlan, domainSession, candidateHandle, helpers,
         verifiedIdentityTargets, readFsAddressBytes} = input;
@@ -781,6 +790,7 @@ export async function runPromotionAndUserStorageProbe(input) {
         }
 
         outcome.userStorageTestPassed = true;
+        /* Public handoff: the loader exposes this verified elevated session to follow-up payloads. */
         globalThis.fspSrv = domainSession;
         promotedSessionRetained = true;
         outcome.promotionRetained = true;

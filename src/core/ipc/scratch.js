@@ -18,17 +18,12 @@ function normalizedPath(prefix, length) {
     return text;
 }
 
-// Create the full scratch tree: root, canary chain, span markers,
-// selected directory, and dirty data file.
-//
-// config: { scratchDir, canaryLength, dirtyFileSize, spanSegments }
-//   scratchDir:    unique root like "/NS2_TRY001_a3f"
-//   canaryLength:  target canary path length (default 0x5A0)
-//   dirtyFileSize: dirty file size in bytes (default 0x800000 = 8 MiB)
-//   spanSegments:  directory names for span tree (default ["S0A","S1A","S2A"])
-//
-// Returns: { ok, canaryPath, dirtyFilePath, markerPath, selectedDir,
-//            selectedReady, spanSegments, logs[] }
+/**
+ * Create the canary, span markers, selected directory, and dirty commit file.
+ * @param {number} handle Filesystem handle.
+ * @param {object} config Paths, target canary length, dirty-file size, and span directory names.
+ * @returns {object} Setup result, including created paths and diagnostics.
+ */
 function createScratchTree(handle, config) {
     var logs = [];
     var canaryLen = config.canaryLength || 0x5A0;

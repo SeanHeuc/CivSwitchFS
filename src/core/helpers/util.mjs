@@ -20,6 +20,12 @@ const {
 
 // ── Cache-mapped memory I/O ───────────────────────────────────────────────
 
+/**
+ * Read through the candidate IStorage cache alias into a bounded address window.
+ * Poison-fills the destination so an untouched IPC output cannot look valid.
+ * A non-materialized read must fit one aligned cache chunk; it returns the caller's buffer.
+ * @returns {object} Read result; failures mark `fatal` when retrying is unsafe.
+ */
 export function readFsAddressBytes(input) {
     const config = input.config;
     const addressPlan = input.addressPlan;
@@ -144,13 +150,11 @@ export function bytesToHex(bytes) {
     return out;
 }
 
-// Validates the 0x570-byte cache tail of a retained record starting at
-// `start` (0x30 in every caller). The tail is safe when it is all zeros, or
-// when it holds exactly one well-formed path entry: a known prefix layout, a
-// body of only 'A' (0x41) and '/' (0x2F) with at least one slash, a zero
-// terminator, and zero padding to the end of the tail. The slice is a window:
-// the caller guarantees the record region is exactly 0x5A0 bytes (promotion
-// reads a 0x5A0 snapshot, scan rejects offset + 0x5A0 beyond the buffer).
+/**
+ * Validate the 0x570-byte cache tail of a 0x5A0-byte retained record.
+ * Accepts an all-zero tail or one well-formed path entry with zero padding.
+ * The caller must provide the full record window; promotion and scan enforce that bound.
+ */
 export function isSafeCacheTail(bytes, start) {
     const tail = bytes.slice(start, start + 0x570);
 
