@@ -209,12 +209,6 @@ export async function buildPersistentImage(options = {}) {
                     state.message !== __cfsPersistMessage){
                     __cfsPersistMessage = state.message;
                     log('\u0012:' + state.message);
-                    // The reason is usually one line above the failure, in the
-                    // debug channel. Put it on the screen the user photographs.
-                    try {
-                        if (typeof globalThis.__CIV_DUMP_DIAGNOSTICS__ === 'function')
-                            globalThis.__CIV_DUMP_DIAGNOSTICS__(4);
-                    } catch (ignored) {}
                 }
             }
         });

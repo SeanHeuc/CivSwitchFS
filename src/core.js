@@ -67,10 +67,6 @@ import {installRunInputControls} from "./core/visuals.mjs";
 // not the FS payload's own <pre>. It is required: a second, half-working log
 // surface is worse than a clear failure because it looks like the product.
 import {installAutoloaderUI} from "./core/ui.mjs";
-// Re-emits the last developer-detail records when a run fails: the reason is
-// almost always in the debug channel, which the panel never shows, and the
-// panel is the only thing a person can photograph on the console.
-import {dumpDiagnostics} from "../../../packages/userland/lib/log.mjs";
 
 const {
     allocPage,
@@ -270,10 +266,16 @@ export async function run() {
                     rate >= WINDOW_RATE_THRESHOLD
                     ? " Restart the game before another run."
                     : "";
+                // The reason goes on the line that says it stopped. The
+                // detailed form is a verbose line, and a screenshot of the
+                // panel is what a bug report actually carries.
+                const stopReason = result.workflowStopReason ||
+                    result.campaignState || "";
                 await log("Stopped after " + attempt +
                     " attempts; user storage access was not verified.\n" +
-                    windowSummary + restartHint);
-                dumpDiagnostics(4);
+                    windowSummary +
+                    (stopReason ? " Reason: " + stopReason + "." : "") +
+                    restartHint);
                 await logSafeRestartStatus(result);
                 return;
             }
@@ -283,7 +285,6 @@ export async function run() {
     } catch (error) {
         await log("\u0012:Unexpected error: " +
             String(error?.message || error));
-        dumpDiagnostics(4);
         await log("Unexpected error. Checking cleanup status.");
     } finally {
         await waitMs(0);
