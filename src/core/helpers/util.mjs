@@ -1,6 +1,7 @@
 import coreRuntime from "../runtime.mjs";
 
 const {
+    AnalysisBytes,
     GADGET_MEMSET,
     allocPage,
     call_rop,
@@ -141,6 +142,82 @@ export function bytesToHex(bytes) {
         out += ("0" + bytes[i].toString(16)).slice(-2);
     }
     return out;
+}
+
+// Validates the 0x570-byte cache tail of a retained record starting at
+// `start` (0x30 in every caller). The tail is safe when it is all zeros, or
+// when it holds exactly one well-formed path entry: a known prefix layout, a
+// body of only 'A' (0x41) and '/' (0x2F) with at least one slash, a zero
+// terminator, and zero padding to the end of the tail. The slice is a window:
+// the caller guarantees the record region is exactly 0x5A0 bytes (promotion
+// reads a 0x5A0 snapshot, scan rejects offset + 0x5A0 beyond the buffer).
+export function isSafeCacheTail(bytes, start) {
+    const tail = bytes.slice(start, start + 0x570);
+
+    if (tail.length !== 0x570) {
+        return false;
+    }
+
+    let any = false;
+    for (let i = 0; i < tail.length; i++) {
+        any = any || !!tail[i];
+    }
+
+    if (!any) {
+        return true;
+    }
+
+    let pathStart;
+    let exactEightBytePath = false;
+
+    if (tail[0] === 0x41) {
+        pathStart = 0;
+    } else if (tail[0] === 0 && tail[1] === 0x41) {
+        pathStart = 1;
+    } else if (AnalysisBytes.toHex(tail, 0, 8) === "0000400100000000") {
+        pathStart = 8;
+        exactEightBytePath = true;
+    } else if (AnalysisBytes.toHex(tail, 0, 5) === "0000400100") {
+        pathStart = tail[5] === 0 ? 6 : 5;
+    } else {
+        return false;
+    }
+
+    let end = -1;
+    for (let ti = pathStart; ti < tail.length; ti++) {
+        if (tail[ti] === 0) {
+            end = ti - pathStart;
+            break;
+        }
+    }
+
+    if (end <= 0 || (exactEightBytePath && end !== 552)) {
+        return false;
+    }
+
+    let hasSlash = false;
+    for (let pi = 0; pi < end; pi++) {
+        const value = tail[pathStart + pi];
+
+        if (value !== 0x41 && value !== 0x2F) {
+            return false;
+        }
+
+        if (value === 0x2F) {
+            hasSlash = true;
+        }
+    }
+
+    if (!hasSlash) {
+        return false;
+    }
+
+    for (let zi = pathStart + end; zi < tail.length; zi++) {
+        if (tail[zi] !== 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 export function ipcGetEntryTypeRawBytes(handle, bytes) {

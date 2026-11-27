@@ -1,5 +1,5 @@
 import coreRuntime from "../runtime.mjs";
-import {hasByteDifferentFast, readFsAddressBytes} from "./util.mjs";
+import {hasByteDifferentFast, isSafeCacheTail, readFsAddressBytes} from "./util.mjs";
 
 const {
     AnalysisBytes,
@@ -41,82 +41,6 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
         clearMs: 0, readMs: 0,
         scanMs: 0, chunksRead: 0};
 
-
-
-
-
-
-
-
-
-    function unusedCacheTail(bytes, start) {
-        var tail = bytes.slice(start, start + 0x570);
-
-        if (tail.length !== 0x570) {
-            return false;
-        }
-
-        var any = false;
-        for (var i = 0; i < tail.length; i++) {
-            any = any || !!tail[i];
-        }
-
-        if (!any) {
-            return true;
-        }
-
-        var pathStart;
-        var exactEightBytePath = false;
-
-        if (tail[0] === 0x41) {
-            pathStart = 0;
-        } else if (tail[0] === 0 && tail[1] === 0x41) {
-            pathStart = 1;
-        } else if (AnalysisBytes.toHex(tail, 0, 8) === "0000400100000000") {
-            pathStart = 8;
-            exactEightBytePath = true;
-        } else if (AnalysisBytes.toHex(tail, 0, 5) === "0000400100") {
-            pathStart = tail[5] === 0 ? 6 : 5;
-        } else {
-            return false;
-        }
-
-        var end = -1;
-        for (var ti = pathStart; ti < tail.length; ti++) {
-            if (tail[ti] === 0) {
-                end = ti - pathStart;
-                break;
-            }
-        }
-
-        if (end <= 0 || (exactEightBytePath && end !== 552)) {
-            return false;
-        }
-
-        var hasSlash = false;
-        for (var pi = 0; pi < end; pi++) {
-            var value = tail[pathStart + pi];
-
-            if (value !== 0x41 && value !== 0x2F) {
-                return false;
-            }
-
-            if (value === 0x2F) {
-                hasSlash = true;
-            }
-        }
-
-        if (!hasSlash) {
-            return false;
-        }
-
-        for (var zi = pathStart + end; zi < tail.length; zi++) {
-            if (tail[zi] !== 0) {
-                return false;
-            }
-        }
-        return true;
-    }
 
     function rememberRetainedArray(address, bytes, offset) {
         if (isRetainedArrayRecord(bytes, offset)) {
@@ -181,9 +105,6 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
     }
 
 
-
-
-
     function scanRetainedNativeChunk(buffer, chunkAddress, scanArrays) {
         var chunkLength = config.ROOT_CAPTURE_CHUNK;
 
@@ -200,7 +121,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
                     candidate[0x30 + ti] = tail[ti];
                 }
 
-                if (!unusedCacheTail(candidate, 0x30)) {
+                if (!isSafeCacheTail(candidate, 0x30)) {
                     continue;
                 }
 
@@ -744,7 +665,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
             AnalysisBytes.readU64LE(bytes, offset + 0x18) !== 0n ||
             AnalysisBytes.readU64LE(bytes, offset + 0x20) !== 0n ||
             AnalysisBytes.readU64LE(bytes, offset + 0x28) !== 0n ||
-            !unusedCacheTail(bytes, offset + 0x30);
+            !isSafeCacheTail(bytes, offset + 0x30);
     }
 
     function isRetainedOwnerRecord(bytes, offset) {
@@ -885,9 +806,6 @@ export function scanRootDomainChunk(input) {
 
     return {candidates, seen};
 }
-
-
-
 
 
 export function scanRootDomainChunkPrefiltered(input) {

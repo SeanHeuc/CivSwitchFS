@@ -1,4 +1,5 @@
 import coreRuntime from "./runtime.mjs";
+import {isSafeCacheTail} from "./helpers/util.mjs";
 
 const {
     AnalysisBytes,
@@ -267,76 +268,6 @@ export async function runPromotionAndUserStorageProbe(input) {
         AnalysisBytes.writeU64LE(bytes, 0x28, 0x4000n);
         return bytes;
     }
-
-    function hasOnlySafeCacheTail(bytes) {
-        var tail = bytes.slice(0x30);
-
-        if (tail.length !== 0x570) {
-            return false;
-        }
-
-        var any = false;
-        for (var i = 0; i < tail.length; i++) {
-            any = any || !!tail[i];
-        }
-
-        if (!any) {
-            return true;
-        }
-
-        var start;
-        var exactEightBytePath = false;
-
-        if (tail[0] === 0x41) {
-            start = 0;
-        } else if (tail[0] === 0 && tail[1] === 0x41) {
-            start = 1;
-        } else if (AnalysisBytes.toHex(tail, 0, 8) === "0000400100000000") {
-            start = 8;
-            exactEightBytePath = true;
-        } else if (AnalysisBytes.toHex(tail, 0, 5) === "0000400100") {
-            start = tail[5] === 0 ? 6 : 5;
-        } else {
-            return false;
-        }
-
-        var end = -1;
-        for (var ti = start; ti < tail.length; ti++) {
-            if (tail[ti] === 0) {
-                end = ti - start;
-                break;
-            }
-        }
-
-        if (end <= 0 || (exactEightBytePath && end !== 552)) {
-            return false;
-        }
-
-        var slash = false;
-        for (var pi = 0; pi < end; pi++) {
-            var value = tail[start + pi];
-
-            if (value !== 0x41 && value !== 0x2F) {
-                return false;
-            }
-
-            if (value === 0x2F) {
-                slash = true;
-            }
-        }
-
-        if (!slash) {
-            return false;
-        }
-
-        for (var zi = start + end; zi < tail.length; zi++) {
-            if (tail[zi] !== 0) {
-                return false;
-            }
-        }
-        return true;
-    }
-
 
 
     // -- Logical IStorage I/O (raw offset-based) -----------------------------
@@ -1096,7 +1027,7 @@ export async function runPromotionAndUserStorageProbe(input) {
             AnalysisBytes.readU64LE(before, 0x18) !== 0n ||
             AnalysisBytes.readU64LE(before, 0x20) !== 0n ||
             AnalysisBytes.readU64LE(before, 0x28) !== 0n ||
-            !hasOnlySafeCacheTail(before);
+            !isSafeCacheTail(before, 0x30);
     }
 
     return outcome;
