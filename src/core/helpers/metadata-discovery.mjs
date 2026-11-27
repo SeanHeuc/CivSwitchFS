@@ -1,23 +1,23 @@
 import coreRuntime from "../runtime.mjs";
 import {
-  buffersEqualFast,
-  checkAddressHeaderEncoding,
-  hasByteDifferentFast,
-  readFsAddressBytes
+    buffersEqualFast,
+    checkAddressHeaderEncoding,
+    hasByteDifferentFast,
+    readFsAddressBytes
 } from "./util.mjs";
 import {installAddressHeader} from "./cache.mjs";
 import {scanNativeLinkBuffer} from "./scan.mjs";
 
 const {
-  AnalysisBytes,
-  CachePlan,
-  GADGET_MEMSET,
-  RootLayout,
-  allocPage,
-  call_rop,
-  hex32,
-  ipcStorageRead,
-  read64
+    AnalysisBytes,
+    CachePlan,
+    GADGET_MEMSET,
+    RootLayout,
+    allocPage,
+    call_rop,
+    hex32,
+    ipcStorageRead,
+    read64
 } = coreRuntime;
 
 // ── Pool and metadata discovery ───────────────────────────────────────────
@@ -117,8 +117,8 @@ export async function resolvePoolCandidates(seed, sourceLinks, outputBuf, label,
         }
 
         var readStart = RootLayout.choosePoolRefinementStart(bounds, links, captures,
-            addressPlan.addressBias, config.ROOT_CAPTURE_CHUNK, refinement,
-            {controlSize: config.CONTROL_SIZE, maxPoolCandidates: config.MAX_POOL_ANCHOR_CANDIDATES});
+                                                             addressPlan.addressBias, config.ROOT_CAPTURE_CHUNK, refinement,
+                                                             {controlSize: config.CONTROL_SIZE, maxPoolCandidates: config.MAX_POOL_ANCHOR_CANDIDATES});
 
         if (readStart === null) {
             if (!input.reportProgress) {
@@ -153,11 +153,11 @@ export async function resolvePoolCandidates(seed, sourceLinks, outputBuf, label,
         if (!input.reportProgress) {
             await reportMetadataProgress(input, "METADATA " + label + ": pool refinement " + (refinement + 1) + "/" +
                 config.MAX_POOL_REFINEMENT_READS + " links=" + links.length + " candidates=" + RootLayout.derivePoolBounds(links, seed,
-                    {controlSize: config.CONTROL_SIZE}).candidates.length);
+                                                                                                                           {controlSize: config.CONTROL_SIZE}).candidates.length);
         }
     }
     var finalBounds = RootLayout.derivePoolBounds(links, seed,
-        {controlSize: config.CONTROL_SIZE});
+                                                  {controlSize: config.CONTROL_SIZE});
     return {ok: true, candidates: finalBounds.candidates, unresolved: true,
         links: links.length, refinementReads: config.MAX_POOL_REFINEMENT_READS};
 }
@@ -235,8 +235,8 @@ export async function discoverMetadataAnchors(seedPlan, label, input) {
     }
 
     var poolResult = await resolvePoolCandidates(seed, links, captureBuf,
-        label, {config, addressPlan, candidateHandle,
-            reportProgress: input.reportProgress});
+                                                 label, {config, addressPlan, candidateHandle,
+                                                     reportProgress: input.reportProgress});
 
     if (!poolResult.ok) {
         return withStepData({ok: false,
@@ -267,8 +267,7 @@ export async function discoverMetadataAnchors(seedPlan, label, input) {
             continue;
         }
 
-        var alignedStart = seedPlan.addressBias + Math.floor(
-            (anchorAddress - seedPlan.addressBias) / config.ROOT_CAPTURE_CHUNK) *
+        var alignedStart = seedPlan.addressBias + Math.floor((anchorAddress - seedPlan.addressBias) / config.ROOT_CAPTURE_CHUNK) *
             config.ROOT_CAPTURE_CHUNK;
         var anchorOffset = anchorAddress - alignedStart;
         var anchorLength = anchorOffset + 0x1000;
@@ -336,8 +335,7 @@ export async function discoverMetadataAnchors(seedPlan, label, input) {
         var extentShapeOk = extentA >= 0x10000n &&
             extentA <= 0x10000000n && extentA % 0x1000n === 0n;
         var externalLink = stableLink
-            ? RootLayout.parseExternalLink(
-                externalLinkFieldsBytes(linkFieldsA), 0, anchorAddress)
+            ? RootLayout.parseExternalLink(externalLinkFieldsBytes(linkFieldsA), 0, anchorAddress)
             : null;
 
         if (!externalLink) {
@@ -417,7 +415,7 @@ export async function qualifyMetadataPage(anchor, label, pointerTargets, input) 
         var alignedTargets = pointerTargets.slice();
         alignedTargets.push(Math.floor(page / config.CONTROL_SIZE) * config.CONTROL_SIZE);
         plan = CachePlan.buildLowerWindowPlan(page, addressPlan.storageSize,
-            config.ROOT_CAPTURE_CHUNK, alignedTargets);
+                                              config.ROOT_CAPTURE_CHUNK, alignedTargets);
     } catch {
         return withStepData({ok: false, continueScan: true});
     }
@@ -445,7 +443,7 @@ export async function qualifyMetadataPage(anchor, label, pointerTargets, input) 
 
     call_rop(GADGET_MEMSET, ordinaryBuf, 0xA5n, BigInt(window.length));
     var ordinaryRead = ipcStorageRead(storageHandle, plan.readOffset,
-        window.length, ordinaryBuf);
+                                      window.length, ordinaryBuf);
 
     if (ordinaryRead.error !== 0) {
         return withStepData({ok: false,
@@ -492,10 +490,10 @@ export async function qualifyMetadataPage(anchor, label, pointerTargets, input) 
     var expectedNode = BigInt(anchor.nodeAddress);
     var firstA = AnalysisBytes.readU64LE(pageReadA.bytes, window.anchorOffset);
     var previousA = AnalysisBytes.readU64LE(pageReadA.bytes,
-        window.anchorOffset + 8);
+                                            window.anchorOffset + 8);
     var firstB = AnalysisBytes.readU64LE(pageReadB.bytes, window.anchorOffset);
     var previousB = AnalysisBytes.readU64LE(pageReadB.bytes,
-        window.anchorOffset + 8);
+                                            window.anchorOffset + 8);
     var stableAnchor = firstA === firstB && previousA === previousB;
     var reciprocalAnchor = firstA === expectedNode &&
         previousA === expectedNode && firstB === expectedNode &&
@@ -526,7 +524,7 @@ export async function verifyAddressCandidate(plan, label, index, input) {
 
     call_rop(GADGET_MEMSET, ordinaryBuf, 0xA5n, BigInt(config.CONTROL_SIZE));
     var ordinaryReply = ipcStorageRead(storageHandle, plan.readOffset,
-        config.CONTROL_SIZE, ordinaryBuf);
+                                       config.CONTROL_SIZE, ordinaryBuf);
 
     if (ordinaryReply.error !== 0) {
         return withStepData({verified: false, continueScan: false});
@@ -552,9 +550,9 @@ export async function verifyAddressCandidate(plan, label, index, input) {
     call_rop(GADGET_MEMSET, addressBufB, 0x5An, BigInt(config.CONTROL_SIZE));
 
     var readA = ipcStorageRead(candidateHandle, plan.readOffset,
-        config.CONTROL_SIZE, addressBufA);
+                               config.CONTROL_SIZE, addressBufA);
     var readB = ipcStorageRead(candidateHandle, plan.readOffset,
-        config.CONTROL_SIZE, addressBufB);
+                               config.CONTROL_SIZE, addressBufB);
     var stable = readA.error === 0 && readB.error === 0 &&
         buffersEqualFast(addressBufA, addressBufB, config.CONTROL_SIZE);
     var differsFromControl = readA.error === 0 &&

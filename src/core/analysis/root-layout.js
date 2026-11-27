@@ -72,8 +72,8 @@ var RootLayout = (function() {
 
                 if (link.source >= start && link.source + opts.controlSize <=
                     start + poolSize) {
-                        inside.push(link);
-                    }
+                    inside.push(link);
+                }
             }
 
             if (!inside.length) {
@@ -102,11 +102,11 @@ var RootLayout = (function() {
 
 
     function choosePoolRefinementStart(bounds, links, captures, bias, cycle,
-        attemptIndex, options) {
+                                       attemptIndex, options) {
         var opts = settings(options);
 
         if (hasInvalidPoolRefinementInputs(bounds, links, captures, cycle,
-            opts)) {
+                                           opts)) {
             return null;
         }
 
@@ -116,8 +116,8 @@ var RootLayout = (function() {
 
                 if (item.address <= start && start + cycle <=
                     item.address + item.length) {
-                        return true;
-                    }
+                    return true;
+                }
             }
             return false;
         }
@@ -177,8 +177,8 @@ var RootLayout = (function() {
             ? next - linkAddress : linkAddress - next;
 
         if (isInvalidExternalLink(next, previous, distance, extent, opts)) {
-                return null;
-            }
+            return null;
+        }
 
         return {next: next, previous: previous, extent: extent};
     }
@@ -188,8 +188,8 @@ var RootLayout = (function() {
 
         if (next < opts.minimumPointer ||
             next >= opts.maximumPointerExclusive) {
-                return null;
-            }
+            return null;
+        }
 
         var blockOffset = Number(next % BigInt(opts.metadataBlockSize));
         var length = blockOffset >= opts.metadataPageSize
@@ -209,12 +209,12 @@ var RootLayout = (function() {
 
         if (!options || typeof options.domainVptrDelta !== "bigint" ||
             typeof options.rootVptrDelta !== "bigint") {
-                return null;
-            }
+            return null;
+        }
 
         if (isInvalidDomainCandidate(first, second, manager, options, opts)) {
-                return null;
-            }
+            return null;
+        }
 
         var rootVptr = first - options.rootVptrDelta;
 
@@ -248,7 +248,7 @@ var RootLayout = (function() {
     }
 
     function hasInvalidPoolRefinementInputs(bounds, links, captures, cycle,
-        opts) {
+                                            opts) {
         return !bounds || !bounds.candidates || !links || !captures ||
             !Number.isSafeInteger(cycle) || cycle <= 0 ||
             bounds.candidates.length <= opts.maxPoolCandidates;

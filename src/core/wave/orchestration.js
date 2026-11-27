@@ -131,7 +131,7 @@ function buildWaveFrames(plans, packets, triggerBuf, sendIndices) {
         if (triggerPlan[j].fn === GADGET_MEMCPY &&
             triggerPlan[j].args[0] === 0n) {
             write64(frameArgSlot(tf, tc, j, 0),
-                frameArgSlot(tf, tc, j + 1, 2));
+                    frameArgSlot(tf, tc, j + 1, 2));
         }
     }
 
@@ -197,7 +197,7 @@ function resetWaveState(frames, backups, packets, pktBackups, gates, extra) {
 // kernel scheduler fires them deterministically on a single core.
 // Returns { created, pinned, started, done, joined, workerStateSafe, workers }
 function executeWave(frames, scheduling, resources, gates, sendIndices,
-    workerRoles) {
+                     workerRoles) {
 
     var pinCore = scheduling.core;
     var workerCount = workerRoles.length;
@@ -207,8 +207,8 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     for (var wi = 0; wi < workerCount; wi++) {
         var role = workerRoles[wi];
         workers[role] = createRawWorker(frames[role].frame,
-            { priority: scheduling.priority + wi, core: pinCore },
-            resources[role]);
+                                        { priority: scheduling.priority + wi, core: pinCore },
+                                        resources[role]);
 
         if (workers[role].rc !== 0) {
             createFailed = true;
@@ -220,8 +220,8 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     for (var wi = 0; wi < workerCount; wi++) {
         if (workers[workerRoles[wi]] &&
             workers[workerRoles[wi]].rc === 0) {
-                created++;
-            }
+            created++;
+        }
     }
 
     if (created < workerCount) {
@@ -241,8 +241,7 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     // Set a single-core affinity mask before any worker can run.
     var pinned = 0;
     for (var wi = 0; wi < workerCount; wi++) {
-        var pinRc = pinWorkerToCore(
-            workers[workerRoles[wi]].handle, pinCore);
+        var pinRc = pinWorkerToCore(workers[workerRoles[wi]].handle, pinCore);
 
         if (pinRc === 0) {
             pinned++;
@@ -285,7 +284,7 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
             }
 
             var rc = waitRawThread(workers[role].handle, 5000000000n,
-                resources[role].waitBuf);
+                                   resources[role].waitBuf);
 
             if (rc === 0) {
                 closeRawThread(workers[role].handle);
@@ -303,7 +302,7 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     // workers reach WAIT(masterGate) within microseconds. 2ms is plenty.
     call_rop(F_Sleep, 2000000n);
     var signalResult = call_rop(F_SignalToAddress,
-        gates.masterGate, 1n, 0n, 0x7FFFFFFFn);
+                                gates.masterGate, 1n, 0n, 0x7FFFFFFFn);
     var waveT0 = call_rop(F_Tick);
 
     // Poll for all active workers to finish their last SEND.
@@ -315,7 +314,7 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
 
             if (sendIndices[role] < 0 ||
                 readFrameResult(frames[role].frame,
-                    sendIndices[role]) !== FRAME_SENTINEL) {
+                                sendIndices[role]) !== FRAME_SENTINEL) {
                 done++;
             }
         }
@@ -337,7 +336,7 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     for (var wi = 0; wi < workerCount; wi++) {
         var role = workerRoles[wi];
         var rc = waitRawThread(workers[role].handle, 5000000000n,
-            resources[role].waitBuf);
+                               resources[role].waitBuf);
 
         if (rc === 0) {
             closeRawThread(workers[role].handle);

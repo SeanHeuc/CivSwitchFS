@@ -2,26 +2,26 @@ import coreRuntime, {waitMs} from "../runtime.mjs";
 import {readHexBytes} from "./util.mjs";
 import {verboseLog} from "../logger.mjs";
 import {
-  analyzeWave,
-  configurePayload,
-  nulWrites
+    analyzeWave,
+    configurePayload,
+    nulWrites
 } from "./wave.mjs";
 
 const {
-  GADGET_MEMSET,
-  allocPage,
-  call_rop,
-  closeReservationGroup,
-  executeWave,
-  frameArgSlot,
-  ipcStorageRead,
-  openReservationGroup,
-  prepareReleaseRequest,
-  resetWaveState,
-  roleSendCode,
-  write32,
-  write64,
-  writeDirtyData
+    GADGET_MEMSET,
+    allocPage,
+    call_rop,
+    closeReservationGroup,
+    executeWave,
+    frameArgSlot,
+    ipcStorageRead,
+    openReservationGroup,
+    prepareReleaseRequest,
+    resetWaveState,
+    roleSendCode,
+    write32,
+    write64,
+    writeDirtyData
 } = coreRuntime;
 
 // ── Cache header installation and retirement ──────────────────────────────
@@ -78,8 +78,7 @@ export async function installAddressHeader(input) {
     var steps;
     try {
         steps = nulWrites(padded);
-    }
-    catch {
+    } catch {
         return copyResult(false);
     }
 
@@ -104,14 +103,14 @@ export async function installAddressHeader(input) {
             addrAttempts++;
 
             if (!writeDirtyData(savedHandle, dirtyFilePath, config.DIRTY_FILE_SIZE,
-                    dirtyWriteBuf, dirtyWritePkt)) {
+                                dirtyWriteBuf, dirtyWritePkt)) {
                 return copyResult(false);
             }
 
             resetWaveState(waveData.frames, waveData.backups, REQ,
-                waveData.pktBackups, gates, waveExtra);
+                           waveData.pktBackups, gates, waveExtra);
             var payloadSetup = configurePayload(step.bytes,
-                {config, REQ, fragmentBufs, triggerBuf});
+                                                {config, REQ, fragmentBufs, triggerBuf});
 
             if (!payloadSetup.configured) {
                 return copyResult(false);
@@ -125,13 +124,13 @@ export async function installAddressHeader(input) {
 
             prepareReleaseRequest(REQ[9], waveData.frames, sendIndices, group);
             write64(frameArgSlot(waveData.frames[12].frame,
-                waveData.frames[12].count, sendIndices[12], 0),
-                BigInt(triggerHandle));
+                                 waveData.frames[12].count, sendIndices[12], 0),
+                    BigInt(triggerHandle));
             write32(pinPkt + 0x18n, 1009n);
 
             var wave = executeWave(waveData.frames, rawScheduling,
-                workerResources, gates, sendIndices,
-                config.workerRoles);
+                                   workerResources, gates, sendIndices,
+                                   config.workerRoles);
             wavesStarted += wave.started === config.WORKER_COUNT
                 ? 1 : 0;
 
@@ -140,9 +139,9 @@ export async function installAddressHeader(input) {
                 wave.started < config.WORKER_COUNT) {
 
                 var releaseCode = roleSendCode(waveData.frames, 9,
-                    sendIndices[9]);
+                                               sendIndices[9]);
                 closeReservationGroup(group,
-                    wave.created < config.WORKER_COUNT ||
+                                      wave.created < config.WORKER_COUNT ||
                         releaseCode !== 0, pktBuf);
                 workerStateSafe = wave.workerStateSafe === true;
                 return copyResult(false);
@@ -156,11 +155,11 @@ export async function installAddressHeader(input) {
             wavesJoined++;
 
             var result = analyzeWave(stageName,
-                wave, waveData, group, false, analysis);
+                                     wave, waveData, group, false, analysis);
             analysis = {...analysis, pinHandle: result.pinHandle,
                 pinFirstWaveQualified: result.pinFirstWaveQualified};
             var releaseWasSent = roleSendCode(waveData.frames, 9,
-                sendIndices[9]) === 0;
+                                              sendIndices[9]) === 0;
             closeReservationGroup(group, !releaseWasSent, pktBuf);
             copyWavesTotal++;
 
@@ -295,7 +294,7 @@ export function inspectCandidateCacheAlias(candidateHandle, addressCopy) {
         var verifyBuf = allocPage(0x1000);
         call_rop(GADGET_MEMSET, verifyBuf, 0xA5n, 16n);
         var readback = ipcStorageRead(candidateHandle,
-            addressCopy.config.ALIAS_OFFSET, 16, verifyBuf);
+                                      addressCopy.config.ALIAS_OFFSET, 16, verifyBuf);
 
         if (!readback || readback.error !== 0) {
             return {state: "unavailable", error: readback?.error ?? null,

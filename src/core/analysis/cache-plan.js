@@ -40,8 +40,8 @@ var CachePlan = (function() {
         var blockSize = opts.controlSize;
 
         if (hasInvalidSignedOffsetInputs(bias, bucketCount, opts)) {
-                return null;
-            }
+            return null;
+        }
 
         if (deadline === undefined || deadline === null) {
             deadline = Date.now() + opts.encodingTimeoutMs;
@@ -96,8 +96,8 @@ var CachePlan = (function() {
             for (var left = first; left <= last; left++) {
                 if (left === 0 || left === 0x2F || left === 0x5C ||
                     (left & mask)) {
-                        continue;
-                    }
+                    continue;
+                }
 
                 var total = left + displacement[position] + carry;
                 var right = total & 0xFF;
@@ -123,7 +123,7 @@ var CachePlan = (function() {
                 }
 
                 var suffix = choose(position + 1, nextLeft, nextRight,
-                    total >> 8, (remainder + contribution) % odd);
+                                    total >> 8, (remainder + contribution) % odd);
 
                 if (suffix) {
                     return [left].concat(suffix);
@@ -175,7 +175,7 @@ var CachePlan = (function() {
 
                 var addressBias = target - readOffset;
                 var encoded = encodeSignedCacheOffset(addressBias,
-                    bucketCount, deadline, opts);
+                                                      bucketCount, deadline, opts);
 
                 if (!encoded) {
                     continue;
@@ -193,15 +193,15 @@ var CachePlan = (function() {
                     bytes[fi] = 1;
                 }
                 var base = BigInt.asUintN(64,
-                    encoded.offset + BigInt(addressBias));
+                                          encoded.offset + BigInt(addressBias));
                 AnalysisBytes.writeU64LE(bytes, 0x20, base);
 
                 var offset = encoded.offset;
                 var bucketRemainder = (offset >> 14n) % BigInt(bucketCount);
 
                 if (hasInvalidSignedCachePlan(bytes, offset, bucketRemainder,
-                    readOffset, block, bucketCount, storageSize, opts,
-                    base, target)) {
+                                              readOffset, block, bucketCount, storageSize, opts,
+                                              base, target)) {
                     throw new Error("Signed cache plan failed arithmetic checks");
                 }
 
@@ -214,7 +214,7 @@ var CachePlan = (function() {
     }
 
     function buildLowerWindowPlan(target, storageSize, cycle, pointers,
-        options) {
+                                  options) {
         var opts = settings(options);
         var block = opts.controlSize;
         cycle = cycle || opts.supportedCycles[0];
@@ -238,8 +238,8 @@ var CachePlan = (function() {
 
         var low = Math.min.apply(null, pointers);
         var maximumPrefix = Math.min(opts.lowerWindowMaxPrefix,
-            storageSize - opts.lowerWindowStorageReserve,
-            target - opts.minimumTarget);
+                                     storageSize - opts.lowerWindowStorageReserve,
+                                     target - opts.minimumTarget);
         var prefix = Math.floor(maximumPrefix / cycle) * cycle;
 
         if (prefix <= 0) {
@@ -247,7 +247,7 @@ var CachePlan = (function() {
         }
 
         var plan = buildSignedCachePlan(target - prefix, storageSize,
-            cycle, opts);
+                                        cycle, opts);
         plan.target = target;
         plan.readOffset += prefix;
         plan.lowerWindow = {
@@ -275,7 +275,7 @@ var CachePlan = (function() {
     }
 
     function hasInvalidSignedCachePlan(bytes, offset, bucketRemainder,
-        readOffset, block, bucketCount, storageSize, opts, base, target) {
+                                       readOffset, block, bucketCount, storageSize, opts, base, target) {
         return bytes.length !== 0x28 || offset >= 0n ||
             bucketRemainder !== 0n ||
             Math.floor(readOffset / block) % bucketCount !== 0 ||

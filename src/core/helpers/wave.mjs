@@ -1,34 +1,34 @@
 import coreRuntime from "../runtime.mjs";
 
 const {
-  FRAME_SENTINEL,
-  MCPY,
-  SEND,
-  SETB,
-  SIGNAL,
-  SLEEP,
-  TICK,
-  WAIT,
-  allocPage,
-  checkWindow,
-  closeHandle,
-  cmifReply,
-  collectSpans,
-  extractRoleTimings,
-  prepPacket,
-  qualifyOverlap,
-  read32,
-  read64,
-  read8,
-  readAllocationCounters,
-  readFrameResult,
-  roleSendCode,
-  sendIPC,
-  ticksToUs,
-  write32,
-  write8,
-  writeStr,
-  writeXDesc
+    FRAME_SENTINEL,
+    MCPY,
+    SEND,
+    SETB,
+    SIGNAL,
+    SLEEP,
+    TICK,
+    WAIT,
+    allocPage,
+    checkWindow,
+    closeHandle,
+    cmifReply,
+    collectSpans,
+    extractRoleTimings,
+    prepPacket,
+    qualifyOverlap,
+    read32,
+    read64,
+    read8,
+    readAllocationCounters,
+    readFrameResult,
+    roleSendCode,
+    sendIPC,
+    ticksToUs,
+    write32,
+    write8,
+    writeStr,
+    writeXDesc
 } = coreRuntime;
 
 // ── Wave planning and configuration ───────────────────────────────────────
@@ -82,12 +82,12 @@ export function buildPlans(input) {
             steps.push(WAIT(gates.guardLaunchedGate));
             steps.push(SLEEP(400000));
             steps.push(MCPY(gates.spacingDecision,
-                gates.bottleneckFinished, 4));
+                            gates.bottleneckFinished, 4));
             steps.push(WAIT(gates.bottleneckDoneGate));
             steps.push(MCPY(gates.sampledCompleted,
-                gates.completedFlag, 4));
+                            gates.completedFlag, 4));
             steps.push(MCPY(gates.sampledEarlyHole,
-                gates.earlyHole, 4));
+                            gates.earlyHole, 4));
             steps.push(MCPY(0n, gates.sampledCompleted, 4));
             steps.push(MCPY(triggerBuf, gates.zeroByte, 0));
             steps.push(MCPY(0n, gates.sampledEarlyHole, 4));
@@ -106,7 +106,7 @@ export function buildPlans(input) {
         // W11: sample bottleneck state and signal the trigger.
         if (i === 11) {
             steps.push(MCPY(gates.earlyHole,
-                gates.bottleneckFinished, 4));
+                            gates.bottleneckFinished, 4));
             steps.push(SIGNAL(gates.guardLaunchedGate));
         }
 
@@ -167,7 +167,7 @@ export function configureProfile(profile, input) {
         writeIntoPayload(payload, SCRATCH_DIR + "/", 0);
         for (var i = 0; i < segments.length; i++) {
             writeIntoPayload(payload, "/" + segments[i] + "/",
-                (i + 1) * config.SLOT_SIZE);
+                             (i + 1) * config.SLOT_SIZE);
         }
         var basename = profile === "extent-absent" ? "SPAN_ABSENT" : "SPAN_MARKER";
         writeIntoPayload(payload, basename, config.EXTENT_SIZE - basename.length);
@@ -185,10 +185,10 @@ export function configureProfile(profile, input) {
     for (var piece = 1; piece < pieces.length; piece++) {
         for (var k = 0; k < pieces[piece].length; k++) {
             write8(fragmentBufs[piece - 1] + BigInt(k),
-                BigInt(pieces[piece][k]));
+                   BigInt(pieces[piece][k]));
         }
         writeXDesc(REQ[piece + 1], 8, fragmentBufs[piece - 1],
-            pieces[piece].length);
+                   pieces[piece].length);
     }
     return {configured: true};
 }
@@ -220,10 +220,10 @@ export function configurePayload(tailBytes, input) {
     for (var piece = 1; piece < pieces.length; piece++) {
         for (var k = 0; k < pieces[piece].length; k++) {
             write8(fragmentBufs[piece - 1] + BigInt(k),
-                BigInt(pieces[piece][k]));
+                   BigInt(pieces[piece][k]));
         }
         writeXDesc(REQ[piece + 1], 8, fragmentBufs[piece - 1],
-            pieces[piece].length);
+                   pieces[piece].length);
     }
     return {configured: true};
 }
@@ -242,7 +242,7 @@ export function checkPathPairQuiet(path0, size0, path1, size1, input) {
     writeStr(p0, path0);
     writeStr(p1, path1);
     prepPacket(controlPkt, (4 | (2 << 16)) >>> 0, 8,
-        [[32, 0x49434653], [40, 5]]);
+               [[32, 0x49434653], [40, 5]]);
     writeXDesc(controlPkt, 8, p0, size0, 0);
     writeXDesc(controlPkt, 16, p1, size1, 1);
     var transport = Number(sendIPC(savedHandle, controlPkt)) >>> 0;
@@ -466,8 +466,7 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
     var renameInputDiagnostics = null;
 
     if (input.renamePathBuffers && input.renameInputBefore) {
-        var renameBufferAfter = snapshotRenamePathBuffers(
-            input.renamePathBuffers);
+        var renameBufferAfter = snapshotRenamePathBuffers(input.renamePathBuffers);
         var renameBufferNames = ["fillerSource", "fillerDestination",
             "guardSource", "guardDestination"];
         var changedRenameBuffers = [];
@@ -518,7 +517,7 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
         }
     }
     var overlap = qualifyOverlap(spans, trigSpan, config.overlapRoles,
-        config.throughRoles, config.heldRoles);
+                                 config.throughRoles, config.heldRoles);
 
     var scv = Number(read32(gates.sampledCompleted)) >>> 0;
     var sev = Number(read32(gates.sampledEarlyHole)) >>> 0;

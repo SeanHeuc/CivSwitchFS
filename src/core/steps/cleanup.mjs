@@ -2,18 +2,18 @@ import coreRuntime from "../runtime.mjs";
 import {log, verboseLog} from "../logger.mjs";
 
 const {
-  allocPage,
-  call_rop,
-  closeHandle,
-  GADGET_MEMSET,
-  hex32,
-  ipcCommitChecked,
-  ipcDeleteDirectoryRecursivelyChecked,
-  ipcFileInvalidate,
-  ipcStorageInvalidate,
-  ipcStorageGetSize,
-  ipcStorageRead,
-  openContentStorage
+    allocPage,
+    call_rop,
+    closeHandle,
+    GADGET_MEMSET,
+    hex32,
+    ipcCommitChecked,
+    ipcDeleteDirectoryRecursivelyChecked,
+    ipcFileInvalidate,
+    ipcStorageInvalidate,
+    ipcStorageGetSize,
+    ipcStorageRead,
+    openContentStorage
 } = coreRuntime;
 
 // ── Cleanup and retirement (S21–S22) ────────────────────────────────────────
@@ -64,10 +64,10 @@ function readStorageHex(storageHandle, offset, helpers) {
 }
 
 async function verifyInvalidatedCandidateCache({
-  candidateHandle,
-  helpers,
-  addressCopy,
-  rootSession
+    candidateHandle,
+    helpers,
+    addressCopy,
+    rootSession
 }) {
     var expectedPrefix = addressCopy?.primeHex;
     var expectedAlias = addressCopy?.aliasControlHex;
@@ -127,8 +127,7 @@ async function verifyInvalidatedCandidateCache({
         var freshPrefix = readStorageHex(freshHandle, 0, helpers);
         var freshAlias = null;
         try {
-            freshAlias = helpers.inspectCandidateCacheAlias(
-                freshHandle, addressCopy);
+            freshAlias = helpers.inspectCandidateCacheAlias(freshHandle, addressCopy);
         } catch (error) {
             freshAlias = {state: "unavailable",
                 detail: String(error?.message || error)};
@@ -168,13 +167,13 @@ async function verifyInvalidatedCandidateCache({
 }
 
 export async function retireCandidateCacheAndClose({
-  helpers,
-  addressCopy,
-  candidateCacheNeedsRetirement,
-  candidateHandle,
-  rootSession,
-  retireRetainedEndpoint,
-  workerStateSafe,
+    helpers,
+    addressCopy,
+    candidateCacheNeedsRetirement,
+    candidateHandle,
+    rootSession,
+    retireRetainedEndpoint,
+    workerStateSafe,
 }) {
     // S21: Verify the synthetic cache entry and retire the retained endpoint.
     let candidateCacheRetired = false;
@@ -189,8 +188,7 @@ export async function retireCandidateCacheAndClose({
             typeof retireRetainedEndpoint !== "function") {
             addressCopy = {...addressCopy, retainedEndpointUnsafe: true,
                 workerStateSafe: false};
-            await log(formatUnsafeState(
-                "Retained endpoint cannot be retired."));
+            await log(formatUnsafeState("Retained endpoint cannot be retired."));
 
             return {ok: false, addressCopy, candidateCacheRetired,
                 candidateHandle, workerStateSafe: false,
@@ -209,8 +207,7 @@ export async function retireCandidateCacheAndClose({
         } catch (retirementError) {
             addressCopy = {...addressCopy, retainedEndpointUnsafe: true,
                 workerStateSafe: false};
-            await log(formatUnsafeState(
-                "Retained endpoint retirement failed: " +
+            await log(formatUnsafeState("Retained endpoint retirement failed: " +
                 retirementError.message));
             return {ok: false, addressCopy, candidateCacheRetired,
                 candidateHandle, workerStateSafe: false,
@@ -262,8 +259,7 @@ export async function retireCandidateCacheAndClose({
 
         if (storageSize.error === 0 &&
             Number.isSafeInteger(storageSize.size) && storageSize.size > 0) {
-            var invalidation = ipcStorageInvalidate(
-                candidateHandle, 0, storageSize.size);
+            var invalidation = ipcStorageInvalidate(candidateHandle, 0, storageSize.size);
             storageInvalidated = invalidation.error === 0;
             await verboseLog("CLEANUP: storage cache invalidate" + " result=" + hex32(invalidation.error) +
                 " transport=" + hex32(invalidation.transport));
@@ -324,32 +320,32 @@ export async function retireCandidateCacheAndClose({
             "candidate-close-skipped-unsafe-state";
     }
 
-  return {ok: true, addressCopy, candidateCacheRetired, candidateHandle,
-      workerStateSafe: stateSafe, workersQuiesced, candidateCloseResult,
-      failureReason: retirementFailureReason};
+    return {ok: true, addressCopy, candidateCacheRetired, candidateHandle,
+        workerStateSafe: stateSafe, workersQuiesced, candidateCloseResult,
+        failureReason: retirementFailureReason};
 }
 
 export async function cleanupScratchAndHandles({
-  SCRATCH_DIR,
-  auxiliaryStorageHandle,
-  candidateCacheNeedsRetirement,
-  candidateCacheRetired,
-  retainedEndpointActive,
-  domainSession,
-  extentTriggerHandle,
-  extraStorages,
-  pinHandle,
-  rootClones,
-  rootSession,
-  saveClones,
-  savedHandle,
-  storageHandle,
-  temporaryHandle,
-  triggerHandle,
-  workerStateSafe,
-  keepDomainSessionOpen = false,
-  dirtyFileSize = 0,
-  dirtyFilePath = ""
+    SCRATCH_DIR,
+    auxiliaryStorageHandle,
+    candidateCacheNeedsRetirement,
+    candidateCacheRetired,
+    retainedEndpointActive,
+    domainSession,
+    extentTriggerHandle,
+    extraStorages,
+    pinHandle,
+    rootClones,
+    rootSession,
+    saveClones,
+    savedHandle,
+    storageHandle,
+    temporaryHandle,
+    triggerHandle,
+    workerStateSafe,
+    keepDomainSessionOpen = false,
+    dirtyFileSize = 0,
+    dirtyFilePath = ""
 }) {
     // S22: Cleanup. Report a failed or skipped cleanup as unsafe to retry.
     var cleanupAttempted = false;
@@ -399,18 +395,16 @@ export async function cleanupScratchAndHandles({
 
         if (dirtyFileSize > 0 && dirtyFilePath) {
             try {
-                cacheInvalidateResult = ipcFileInvalidate(
-                    savedHandle, dirtyFilePath, dirtyFileSize);
+                cacheInvalidateResult = ipcFileInvalidate(savedHandle, dirtyFilePath, dirtyFileSize);
             } catch (error) {
                 cacheInvalidateResult = "throw:" + String(error);
             }
             await verboseLog("CLEANUP: cache invalidate " + dirtyFilePath + " result=" + (typeof cacheInvalidateResult === "number"
-                    ? hex32(cacheInvalidateResult) : cacheInvalidateResult));
+                ? hex32(cacheInvalidateResult) : cacheInvalidateResult));
         }
 
         try {
-            var deleteStatus = ipcDeleteDirectoryRecursivelyChecked(
-                savedHandle, SCRATCH_DIR);
+            var deleteStatus = ipcDeleteDirectoryRecursivelyChecked(savedHandle, SCRATCH_DIR);
             cleanupDeleteTransport = deleteStatus.transport;
             cleanupRemoveResult = deleteStatus.result;
         } catch (error) {

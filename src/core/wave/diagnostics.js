@@ -67,12 +67,16 @@ function createWaveDiag() {
     function p2(n) {
         return n < 10 ? "0" + n : "" + n;
     }
-    function pR(s, w) { while (s.length < w) {
-        s += " ";
-    }return s; }
-    function pL(s, w) { while (s.length < w) {
-        s = " " + s;
-    }return s; }
+    function pR(s, w) {
+        while (s.length < w) {
+            s += " ";
+        }return s;
+    }
+    function pL(s, w) {
+        while (s.length < w) {
+            s = " " + s;
+        }return s;
+    }
 
     return {
         record: function(entry) {
@@ -142,8 +146,7 @@ function createWaveDiag() {
                     healthStatus = "OK";
                 }
 
-                lines.push(
-                    p2((r.waveId || 0) + 1) + "  | " +
+                lines.push(p2((r.waveId || 0) + 1) + "  | " +
                     pR(r.profile || "?", 19) + " | " +
                     pR(shape + "/" + (r.overlapCount || "?"), 5) + " | " +
                     pL(mar, 8) + " | " +
@@ -326,8 +329,7 @@ function createWaveDiag() {
                         canaryDuration = cn.durationUs.toFixed(0);
                     }
 
-                    lines.push(
-                        p2((r.waveId || 0) + 1) + "  | " +
+                    lines.push(p2((r.waveId || 0) + 1) + "  | " +
                         pL(commitStart, 11) + " | " +
                         pL(commitDuration, 10) + " | " +
                         pL(commitEnd, 10) + " | " +

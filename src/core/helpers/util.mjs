@@ -1,20 +1,20 @@
 import coreRuntime from "../runtime.mjs";
 
 const {
-  GADGET_MEMSET,
-  allocPage,
-  call_rop,
-  closeHandle,
-  hex32,
-  ipcStorageRead,
-  prepPacket,
-  read32,
-  read64,
-  read8,
-  sendIPC,
-  write32,
-  write8,
-  writeXDesc
+    GADGET_MEMSET,
+    allocPage,
+    call_rop,
+    closeHandle,
+    hex32,
+    ipcStorageRead,
+    prepPacket,
+    read32,
+    read64,
+    read8,
+    sendIPC,
+    write32,
+    write8,
+    writeXDesc
 } = coreRuntime;
 
 // ── Cache-mapped memory I/O ───────────────────────────────────────────────
@@ -52,8 +52,7 @@ export function readFsAddressBytes(input) {
         allowedEnd = addressPlan.target + config.CONTROL_SIZE;
     }
 
-    if (isAddressReadOutsideAllowedWindow(
-        address, length, addressPlan, allowedStart, allowedEnd)) {
+    if (isAddressReadOutsideAllowedWindow(address, length, addressPlan, allowedStart, allowedEnd)) {
         return {ok: false, error: "address is outside its explicit bounded window"};
     }
 
@@ -87,25 +86,23 @@ export function readFsAddressBytes(input) {
                 error: "buffer-only reads require one aligned cache chunk"};
         }
 
-        if (isAlignedReadOutsideAllowedWindow(
-            addressPlan, requestOffset, requestSize, allowedStart, allowedEnd)) {
+        if (isAlignedReadOutsideAllowedWindow(addressPlan, requestOffset, requestSize, allowedStart, allowedEnd)) {
             return {ok: false, error: "aligned read is outside its explicit bounded window"};
         }
 
         call_rop(GADGET_MEMSET, outputBuf, 0xA5n, BigInt(requestSize));
         var reply = ipcStorageRead(candidateHandle, requestOffset,
-            requestSize, outputBuf);
+                                   requestSize, outputBuf);
 
         if (reply.error !== 0) {
             return {ok: false, fatal: true,
                 error: "IStorage::Read=" + hex32(reply.error) + " transport=" + (reply.transport == null
-                        ? "unknown" : hex32(reply.transport)) + " cmif=" + (reply.cmifError == null
-                        ? "none" : hex32(reply.cmifError)) + " offset=0x" + requestOffset.toString(16) +
+                    ? "unknown" : hex32(reply.transport)) + " cmif=" + (reply.cmifError == null
+                    ? "none" : hex32(reply.cmifError)) + " offset=0x" + requestOffset.toString(16) +
                     " size=0x" + requestSize.toString(16)};
         }
 
-        var nonPoison = hasByteDifferentFast(
-            outputBuf + BigInt(prefix), take, 0xA5);
+        var nonPoison = hasByteDifferentFast(outputBuf + BigInt(prefix), take, 0xA5);
 
         if (!nonPoison) {
             return {ok: false, fatal: true,
@@ -202,8 +199,8 @@ export function buffersEqual(a, b, length) {
     for (var i = 0; i < length; i++) {
         if (Number(read8(a + BigInt(i))) !==
             Number(read8(b + BigInt(i)))) {
-                return false;
-            }
+            return false;
+        }
     }
     return true;
 }
@@ -222,20 +219,20 @@ export function buffersEqualFast(a, b, length) {
     for (; offset < prefixEnd; offset++) {
         if (Number(read8(a + BigInt(offset))) !==
             Number(read8(b + BigInt(offset)))) {
-                return false;
-            }
+            return false;
+        }
     }
     for (; offset + 8 <= length; offset += 8) {
         if (read64(a + BigInt(offset)) !==
             read64(b + BigInt(offset))) {
-                return false;
-            }
+            return false;
+        }
     }
     for (; offset < length; offset++) {
         if (Number(read8(a + BigInt(offset))) !==
             Number(read8(b + BigInt(offset)))) {
-                return false;
-            }
+            return false;
+        }
     }
     return true;
 }
@@ -354,8 +351,7 @@ export function cleanup(input) {
     return {closed: true};
 }
 
-function isAddressReadOutsideAllowedWindow(
-    address, length, addressPlan, allowedStart, allowedEnd) {
+function isAddressReadOutsideAllowedWindow(address, length, addressPlan, allowedStart, allowedEnd) {
     return !Number.isSafeInteger(address) || !Number.isInteger(length) ||
         length <= 0 || !Number.isSafeInteger(address + length) ||
         !addressPlan || !addressPlan.lowerWindow ||
@@ -364,8 +360,7 @@ function isAddressReadOutsideAllowedWindow(
         address < allowedStart || address + length > allowedEnd;
 }
 
-function isAlignedReadOutsideAllowedWindow(
-    addressPlan, requestOffset, requestSize, allowedStart, allowedEnd) {
+function isAlignedReadOutsideAllowedWindow(addressPlan, requestOffset, requestSize, allowedStart, allowedEnd) {
     return requestOffset < 0 || requestSize <= 0 ||
         requestOffset + requestSize > addressPlan.storageSize ||
         addressPlan.addressBias + requestOffset < allowedStart ||

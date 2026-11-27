@@ -46,7 +46,7 @@ function pinWorkerToCore(handle, core) {
 
     var mask = 1n << BigInt(core);
     var rc = call_rop(SVC_SetThreadCoreMask,
-        BigInt(handle), BigInt(core), mask);
+                      BigInt(handle), BigInt(core), mask);
 
     return Number(rc) >>> 0;
 }
@@ -198,12 +198,12 @@ function createRawWorker(frameAddr, scheduling, reusable) {
     // svcCreateThread(&out_handle, entry, arg, stack_top, priority, core)
     // call_rop supports 6 args → maps to x0-x5
     var rc = call_rop(SVC_CreateThread,
-        handleBuf,                          // x0: &out_handle
-        GADGET_LONGJMP,                     // x1: entry point (longjmp into ROP chain)
-        frameAddr,                          // x2: argument (frame address)
-        stackTop,                           // x3: stack top
-        BigInt(scheduling.priority),        // x4: priority
-        BigInt(scheduling.core)             // x5: processor core
+                      handleBuf,                          // x0: &out_handle
+                      GADGET_LONGJMP,                     // x1: entry point (longjmp into ROP chain)
+                      frameAddr,                          // x2: argument (frame address)
+                      stackTop,                           // x3: stack top
+                      BigInt(scheduling.priority),        // x4: priority
+                      BigInt(scheduling.core)             // x5: processor core
     );
 
     if (rc !== 0n) {
@@ -241,10 +241,10 @@ function waitRawThread(handle, timeoutNs, reusableWaitBuf) {
     write32(waitBuf + 8n, BigInt(handle)); // handles array (1 handle)
 
     var rc = call_rop(SVC_WaitSync,
-        waitBuf,                    // x0: &out_index
-        waitBuf + 8n,               // x1: handles array
-        1n,                         // x2: handle count
-        timeoutNs                   // x3: timeout in nanoseconds
+                      waitBuf,                    // x0: &out_index
+                      waitBuf + 8n,               // x1: handles array
+                      1n,                         // x2: handle count
+                      timeoutNs                   // x3: timeout in nanoseconds
     );
 
     return Number(rc) >>> 0;

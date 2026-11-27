@@ -256,7 +256,7 @@ function collectTimingIssues(control, config) {
             if (config.throughRoles.indexOf(role) >= 0 &&
                 timing.relEndUs <= trigger.relEndUs) {
                 addIssue(role, "early-end-through",
-                    trigger.relEndUs - timing.relEndUs, record.wave);
+                         trigger.relEndUs - timing.relEndUs, record.wave);
             } else if (config.heldRoles.indexOf(role) >= 0 &&
                 timing.relEndUs <= 0) {
                 addIssue(role, "early-end-held", -timing.relEndUs, record.wave);
@@ -457,7 +457,7 @@ function summarizeShapeGate(counts, timing) {
 
 function summarizeTriggerSpanGate(counts, timing) {
     if (counts["trig-span"] && !timing.messages.some(message =>
-            message.startsWith("Trigger timing"))) {
+        message.startsWith("Trigger timing"))) {
         return "Trigger worker span was not measured";
     }
 

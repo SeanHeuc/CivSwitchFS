@@ -25,7 +25,7 @@ function writeFileFully(fileDescriptor, text) {
 
     while (offset < bytes.length) {
         const written = writeSync(fileDescriptor, bytes, offset,
-            bytes.length - offset);
+                                  bytes.length - offset);
 
         if (written <= 0) {
             throw new Error("Could not write the log file.");
@@ -239,8 +239,7 @@ try {
 
 const {entry, host, port, saveLogs} = options;
 const built = await buildPayload({entry});
-console.log(
-    `-- sending ${path.relative(ROOT, entry)} to ${host}:${port} ` +
+console.log(`-- sending ${path.relative(ROOT, entry)} to ${host}:${port} ` +
     `(${built.bytes} bytes) --`
 );
 
@@ -265,7 +264,7 @@ if (saveLogs) {
 let logsWritten = true;
 try {
     logsWritten = await send(host, port, built.payload,
-        logFile?.fileDescriptor ?? null);
+                             logFile?.fileDescriptor ?? null);
 } finally {
     if (logFile) {
         closeSync(logFile.fileDescriptor);

@@ -2,19 +2,19 @@ import coreRuntime from "../runtime.mjs";
 import {hasByteDifferentFast, readFsAddressBytes} from "./util.mjs";
 
 const {
-  AnalysisBytes,
-  GADGET_MEMSET,
-  RootLayout,
-  allocPage,
-  call_rop,
-  cloneObject,
-  closeHandle,
-  hex32,
-  ipcStorageRead,
-  openDomainSession,
-  read32,
-  read64,
-  read8
+    AnalysisBytes,
+    GADGET_MEMSET,
+    RootLayout,
+    allocPage,
+    call_rop,
+    cloneObject,
+    closeHandle,
+    hex32,
+    ipcStorageRead,
+    openDomainSession,
+    read32,
+    read64,
+    read8
 } = coreRuntime;
 
 // ── Root identity inspection ──────────────────────────────────────────────
@@ -120,8 +120,8 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
 
     function rememberRetainedArray(address, bytes, offset) {
         if (isRetainedArrayRecord(bytes, offset)) {
-                return;
-            }
+            return;
+        }
 
         var key = address.toString(16);
 
@@ -135,15 +135,15 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
 
     function rememberRetainedOwner(address, bytes, offset) {
         if (isRetainedOwnerRecord(bytes, offset)) {
-                return;
-            }
+            return;
+        }
 
         var array = AnalysisBytes.readU64LE(bytes, offset + 0x48);
 
         if (array < 0x100000000n || array >= 0x8000000000n ||
             array % 8n !== 0n) {
-                return;
-            }
+            return;
+        }
 
         var key = address.toString(16);
 
@@ -190,8 +190,8 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
         if (scanArrays) {
             for (var offset = 0; offset + 0x5A0 <= chunkLength; offset += 8) {
                 if (hasInvalidNativeRetainedArrayHeader(buffer, offset)) {
-                        continue;
-                    }
+                    continue;
+                }
 
                 var tail = copyNativeBytes(buffer + BigInt(offset + 0x30), 0x570);
                 // Reuse the exact reference tail-shape guard on a compact local view.
@@ -213,12 +213,12 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
         for (var ownerOffset = 0; ownerOffset + 0x78 <= chunkLength;
             ownerOffset += 8) {
             if (hasInvalidNativeRetainedOwnerHeader(buffer, ownerOffset)) {
-                    continue;
-                }
+                continue;
+            }
 
             var ownerBytes = copyNativeBytes(buffer + BigInt(ownerOffset), 0x78);
             rememberRetainedOwner(chunkAddress + ownerOffset,
-                ownerBytes, 0);
+                                  ownerBytes, 0);
         }
     }
 
@@ -235,7 +235,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
         for (var ownerOffset = ownerStart; ownerOffset < 0x5A0;
             ownerOffset += 8) {
             rememberRetainedOwner(previousStart + ownerOffset, boundary,
-                ownerOffset);
+                                  ownerOffset);
         }
     }
 
@@ -277,7 +277,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
         var periodRemainder = Number(addressPlan.readOffset) % config.ROOT_CAPTURE_CHUNK;
 
         if (isInvalidRootCaptureRange(anchor, captureStart, captureEnd,
-            lowerStart, startOffset, periodRemainder, addressPlan, config)) {
+                                      lowerStart, startOffset, periodRemainder, addressPlan, config)) {
             return lookupResult(false);
         }
 
@@ -310,7 +310,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
 
             var clearStartedAt = collectRootScanTiming ? Date.now() : 0;
             call_rop(GADGET_MEMSET, captureBuf, 0xA5n,
-                BigInt(config.ROOT_CAPTURE_CHUNK));
+                     BigInt(config.ROOT_CAPTURE_CHUNK));
 
             if (collectRootScanTiming) {
                 rootTiming.clearMs += Date.now() - clearStartedAt;
@@ -318,7 +318,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
 
             var readStartedAt = collectRootScanTiming ? Date.now() : 0;
             var captureReply = ipcStorageRead(candidateHandle, chunkOffset,
-                config.ROOT_CAPTURE_CHUNK, captureBuf);
+                                              config.ROOT_CAPTURE_CHUNK, captureBuf);
 
             if (collectRootScanTiming) {
                 rootTiming.readMs += Date.now() - readStartedAt;
@@ -335,7 +335,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
             var scanStartedAt = collectRootScanTiming ? Date.now() : 0;
 
             if (!hasByteDifferentFast(captureBuf,
-                    config.ROOT_CAPTURE_CHUNK, 0xA5)) {
+                                      config.ROOT_CAPTURE_CHUNK, 0xA5)) {
                 if (collectRootScanTiming) {
                     rootTiming.scanMs += Date.now() - scanStartedAt;
                 }
@@ -344,15 +344,14 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
             }
 
             scanRetainedBoundary(retainedBoundaryTail,
-                retainedBoundaryAddress, captureBuf);
+                                 retainedBoundaryAddress, captureBuf);
 
             if (!optimizeRootCandidateScan) {
                 scanRetainedNativeChunk(captureBuf, chunkAddress, true);
             }
 
-            retainedBoundaryTail = copyNativeBytes(
-                captureBuf + BigInt(config.ROOT_CAPTURE_CHUNK - 0x5A0),
-                0x5A0);
+            retainedBoundaryTail = copyNativeBytes(captureBuf + BigInt(config.ROOT_CAPTURE_CHUNK - 0x5A0),
+                                                   0x5A0);
             retainedBoundaryAddress = chunkAddress +
                 config.ROOT_CAPTURE_CHUNK - 0x5A0;
 
@@ -428,7 +427,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
             var group = groups[gi];
 
             if (!RootLayout.rangeContains(captureStart, config.ROOT_CAPTURE_SIZE,
-                    group.manager, 0x20)) {
+                                          group.manager, 0x20)) {
                 continue;
             }
 
@@ -454,7 +453,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
 
             var table = Number(tablePointer);
             var tableInCapture = RootLayout.rangeContains(captureStart,
-                config.ROOT_CAPTURE_SIZE, table, 0x4000);
+                                                          config.ROOT_CAPTURE_SIZE, table, 0x4000);
 
             if (!tableInCapture) {
                 continue;
@@ -463,7 +462,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
             var entryIndex = domainId - 1;
             var entryAddress = table + entryIndex * 0x30;
             var entryInCapture = RootLayout.rangeContains(captureStart,
-                config.ROOT_CAPTURE_SIZE, entryAddress, 0x30);
+                                                          config.ROOT_CAPTURE_SIZE, entryAddress, 0x30);
             var entryInTable = entryAddress >= table &&
                 entryAddress + 0x30 <= table + managerCount * 0x30;
 
@@ -595,7 +594,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
                     var expectedDuring = liveBaseline.slice();
                     AnalysisBytes.writeU32LE(expectedDuring, 0x38, expectedCount);
                     challengeOnlyCounter = AnalysisBytes.equal(duringRead.bytes,
-                        expectedDuring);
+                                                               expectedDuring);
                 }
             }
         } finally {
@@ -604,8 +603,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
             for (var closeIndex = cloneHandles.length - 1;
                 closeIndex >= 0; closeIndex--) {
                 var challengedHandle = cloneHandles[closeIndex];
-                var closeResult = Number(closeHandle(
-                    challengedHandle)) >>> 0;
+                var closeResult = Number(closeHandle(challengedHandle)) >>> 0;
 
                 if (closeResult !== 0) {
                     cloneCloseOk = false;
@@ -621,7 +619,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
 
         if (restoredRead.ok) {
             challengeRestored = AnalysisBytes.equal(restoredRead.bytes,
-                liveBaseline);
+                                                    liveBaseline);
         }
 
         if (!challengeRestored || !cloneCloseOk) {
@@ -648,16 +646,16 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
         var saveRaw = AnalysisBytes.readU64LE(rootBytes, 0x20);
         var saveControl = AnalysisBytes.readU64LE(rootBytes, 0x28);
         backendResults.push(await inspectRootBackend("nca", ncaRaw,
-            ncaControl, 0x20, rootPid, captureBuf, addressReadInput));
+                                                     ncaControl, 0x20, rootPid, captureBuf, addressReadInput));
         backendResults.push(await inspectRootBackend("save", saveRaw,
-            saveControl, 0x28, rootPid, captureBuf, addressReadInput));
+                                                     saveControl, 0x28, rootPid, captureBuf, addressReadInput));
         for (var backendIndex = 0; backendIndex < backendResults.length;
             backendIndex++) {
             var backendResult = backendResults[backendIndex];
 
             if (hasInvalidRootBackendResult(backendResult)) {
-                    backendChecksOk = false;
-                }
+                backendChecksOk = false;
+            }
         }
 
         var rootFinalRead = await readFsAddressBytes({...addressReadInput,
@@ -723,7 +721,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
     }
 
     function isInvalidRootCaptureRange(anchor, captureStart, captureEnd,
-        lowerStart, startOffset, periodRemainder, addressPlan, config) {
+                                       lowerStart, startOffset, periodRemainder, addressPlan, config) {
         return !Number.isSafeInteger(anchor) ||
             !Number.isSafeInteger(captureStart) ||
             captureStart < 0x100000000 ||
@@ -797,8 +795,8 @@ export function scanNativeLinkBuffer(input) {
 
         if (valueBig <= 0x100000000n || valueBig >= 0x8000000000n ||
             valueBig % BigInt(config.CONTROL_SIZE) !== 0n) {
-                continue;
-            }
+            continue;
+        }
 
         var value = Number(valueBig);
 
@@ -842,7 +840,7 @@ export function scanRootDomainChunk(input) {
         var candidateSecond = read64(buffer + BigInt(offset + 8));
         var candidateManager = read64(buffer + BigInt(offset + 0x18));
         var candidate = recordRootDomainCandidate(candidateAddress,
-            candidateFirst, candidateSecond, candidateManager);
+                                                  candidateFirst, candidateSecond, candidateManager);
 
         if (candidate) {
             var key = candidate.address.toString(16) + ":" +
@@ -866,11 +864,11 @@ export function scanRootDomainChunk(input) {
             var boundaryAddress = carry.address + boundaryOffset;
             var boundaryFirst = AnalysisBytes.readU64LE(boundary, boundaryOffset);
             var boundarySecond = AnalysisBytes.readU64LE(boundary,
-                boundaryOffset + 8);
+                                                         boundaryOffset + 8);
             var boundaryManager = AnalysisBytes.readU64LE(boundary,
-                boundaryOffset + 0x18);
+                                                          boundaryOffset + 0x18);
             var boundaryCandidate = recordRootDomainCandidate(boundaryAddress,
-                boundaryFirst, boundarySecond, boundaryManager);
+                                                              boundaryFirst, boundarySecond, boundaryManager);
 
             if (boundaryCandidate) {
                 var boundaryKey = boundaryCandidate.address.toString(16) + ":" +
@@ -910,7 +908,7 @@ export function scanRootDomainChunkPrefiltered(input) {
         // second time. Owner starts are a subset of the wrapper scan range.
         if (isRetainedOwnerAtPointer(offset, config, candidatePointer, input)) {
             input.rememberRetainedOwner(candidateAddress,
-                input.copyNativeBytes(candidatePointer, 0x78), 0);
+                                        input.copyNativeBytes(candidatePointer, 0x78), 0);
         }
 
         var candidateFirst = read64(candidatePointer);
@@ -925,16 +923,16 @@ export function scanRootDomainChunkPrefiltered(input) {
             candidateSecond = read64(candidatePointer + 8n);
 
             if (isRetainedArrayAtPointer(candidateSecond, candidatePointer,
-                input)) {
+                                         input)) {
                 input.rememberRetainedArray(candidateAddress,
-                    input.copyNativeBytes(candidatePointer, 0x5A0), 0);
+                                            input.copyNativeBytes(candidatePointer, 0x5A0), 0);
             }
         }
 
         if (candidateFirst < 0x28E0n ||
             !RootLayout.isCanonicalPointer(candidateFirst)) {
-                continue;
-            }
+            continue;
+        }
 
         if (candidateSecond === undefined) {
             candidateSecond = read64(candidatePointer + 8n);
@@ -949,12 +947,12 @@ export function scanRootDomainChunkPrefiltered(input) {
         if (!RootLayout.isCanonicalPointer(candidateSecond) ||
             !RootLayout.isCanonicalPointer(vptrPairRoot) ||
             vptrPairRoot + 0x5880n >= 0x8000000000n) {
-                continue;
-            }
+            continue;
+        }
 
         var candidateManager = read64(candidatePointer + 0x18n);
         var candidate = recordRootDomainCandidate(candidateAddress,
-            candidateFirst, candidateSecond, candidateManager);
+                                                  candidateFirst, candidateSecond, candidateManager);
 
         if (candidate) {
             var key = candidate.address.toString(16) + ":" +
@@ -969,19 +967,18 @@ export function scanRootDomainChunkPrefiltered(input) {
     }
 
     if (carry && carry.bytes.length === 0x18) {
-        var boundary = carry.bytes.concat(
-            input.copyNativeBytes(buffer, 0x18));
+        var boundary = carry.bytes.concat(input.copyNativeBytes(buffer, 0x18));
         for (var boundaryOffset = 0; boundaryOffset < 0x18;
             boundaryOffset += 8) {
             var boundaryAddress = carry.address + boundaryOffset;
             var boundaryFirst = AnalysisBytes.readU64LE(boundary, boundaryOffset);
             var boundarySecond = AnalysisBytes.readU64LE(boundary,
-                boundaryOffset + 8);
+                                                         boundaryOffset + 8);
 
             if (boundarySecond - boundaryFirst !== 0x58n ||
                 boundaryFirst < 0x28E0n) {
-                    continue;
-                }
+                continue;
+            }
 
             var boundaryRootVptr = boundaryFirst - 0x28E0n;
 
@@ -989,13 +986,13 @@ export function scanRootDomainChunkPrefiltered(input) {
                 !RootLayout.isCanonicalPointer(boundarySecond) ||
                 !RootLayout.isCanonicalPointer(boundaryRootVptr) ||
                 boundaryRootVptr + 0x5880n >= 0x8000000000n) {
-                    continue;
-                }
+                continue;
+            }
 
             var boundaryManager = AnalysisBytes.readU64LE(boundary,
-                boundaryOffset + 0x18);
+                                                          boundaryOffset + 0x18);
             var boundaryCandidate = recordRootDomainCandidate(boundaryAddress,
-                boundaryFirst, boundarySecond, boundaryManager);
+                                                              boundaryFirst, boundarySecond, boundaryManager);
 
             if (boundaryCandidate) {
                 var boundaryKey = boundaryCandidate.address.toString(16) + ":" +
@@ -1017,15 +1014,14 @@ export function captureDomainTail(input) {
     const config = input.config;
     const buffer = input.buffer;
     const chunkAddress = input.chunkAddress;
-    var bytes = input.copyNativeBytes(
-        buffer + BigInt(config.ROOT_CAPTURE_CHUNK - 0x18), 0x18);
+    var bytes = input.copyNativeBytes(buffer + BigInt(config.ROOT_CAPTURE_CHUNK - 0x18), 0x18);
     return {address: chunkAddress + config.ROOT_CAPTURE_CHUNK - 0x18,
         bytes: bytes};
 }
 
 export function recordRootDomainCandidate(address, first, second, manager) {
     var candidate = RootLayout.makeDomainCandidate(address, first, second,
-        manager, {domainVptrDelta: 0x58n, rootVptrDelta: 0x28E0n});
+                                                   manager, {domainVptrDelta: 0x58n, rootVptrDelta: 0x28E0n});
 
     if (!candidate || BigInt(candidate.rootVptr) + 0x5880n >= 0x8000000000n) {
         return null;
@@ -1041,7 +1037,7 @@ export function recordRootDomainCandidate(address, first, second, manager) {
 // It does not provide a firmware-specific exact NCA/save vtable constant, so
 // this guard records vptr shape without claiming a concrete class identity.
 export async function inspectRootBackend(name, raw, control, pidOffset, rootPid,
-    outputBuf, input) {
+                                         outputBuf, input) {
     var expectedPidOffset = -1;
 
     if (name === "nca") {
@@ -1083,7 +1079,7 @@ export async function inspectRootBackend(name, raw, control, pidOffset, rootPid,
     var reread = await readFsAddressBytes({...input,
         address: backendAddress, length: 0x60, outputBuf});
     var stable = reread.ok && AnalysisBytes.equal(reread.bytes,
-        backendRead.bytes);
+                                                  backendRead.bytes);
     return {name: name, address: backendAddress, read: true,
         linksOk: linksOk, vptrShapeOk: vptrShapeOk, pidOk: pidOk,
         stable: stable, vptr: vptr, pid: pid,

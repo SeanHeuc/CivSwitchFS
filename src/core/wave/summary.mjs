@@ -42,8 +42,7 @@ export function formatWaveSummaryLine(id, profile, result, verdict, config) {
     line += formatWavePathReplyField(result);
 
     if (result.renameInputDiagnostics) {
-        line += " · " + formatRenameInputDiagnostics(
-            result.renameInputDiagnostics);
+        line += " · " + formatRenameInputDiagnostics(result.renameInputDiagnostics);
     }
 
     line += formatWaveRejectionField(status, result, config, profile, verdict);

@@ -96,9 +96,8 @@ export async function buildPersistentImage(options = {}) {
         debugPayload,
         minifyPayload
     };
-    const sources = await Promise.all(
-        ["save-codec", "save-fs", "installer"].map(name =>
-            readFile(path.join(PERSIST_DIR, name + ".js"), "utf8"))
+    const sources = await Promise.all(["save-codec", "save-fs", "installer"].map(name =>
+        readFile(path.join(PERSIST_DIR, name + ".js"), "utf8"))
     );
     const persistCore = `var __cfsPersistCore = {
         sdk_base:sdk_base, read32:read32, read64:read64, read8:read8,
@@ -122,17 +121,16 @@ export async function buildPersistentImage(options = {}) {
         window.__cfsPersistInstaller.offer(${JSON.stringify(image)});
         log('CivSwitchFS persistence installer ready.');
     `;
-    const bootstrap = await esbuild.transform(
-        sources.join("\n;\n") + "\n" + persistCore + "\n" + installerEntry,
-        {
-            loader: "js",
-            target: "es2020",
-            minifyWhitespace: true,
-            minifyIdentifiers: false,
-            minifySyntax: false,
-            charset: "ascii",
-            legalComments: "none"
-        }
+    const bootstrap = await esbuild.transform(sources.join("\n;\n") + "\n" + persistCore + "\n" + installerEntry,
+                                              {
+                                                  loader: "js",
+                                                  target: "es2020",
+                                                  minifyWhitespace: true,
+                                                  minifyIdentifiers: false,
+                                                  minifySyntax: false,
+                                                  charset: "ascii",
+                                                  legalComments: "none"
+                                              }
     );
     const bootstrapText = bootstrap.code.trim() + "\n";
 
@@ -176,8 +174,7 @@ export async function buildPersistentImage(options = {}) {
         payloadMode = "whitespace compacted, names preserved";
     }
 
-    console.log(
-        `Persistent image: ${image.bytes} bytes; bootstrap: ` +
+    console.log(`Persistent image: ${image.bytes} bytes; bootstrap: ` +
         `${Buffer.byteLength(bootstrapText)} bytes; payload: ${payload.bytes}` +
         ` bytes (${payloadMode}).`
     );

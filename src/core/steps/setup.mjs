@@ -1,39 +1,39 @@
 import coreRuntime from "../runtime.mjs";
 
 const {
-  F_Tick,
-  GADGET_MEMCPY,
-  allocPage,
-  allocWorkerResources,
-  applyCmifContext,
-  borrowThreadScheduling,
-  buildWaveFrames,
-  findSvcSetCoreMask,
-  call_rop,
-  cloneFsSession,
-  cloneObject,
-  cmifReply,
-  createGateBlock,
-  findLastSendIndex,
-  findSendForPacket,
-  getMountHandle,
-  hex32,
-  ipcCommit,
-  ipcCreateDirectory,
-  ipcCreateFile,
-  ipcFreeSpace,
-  ipcGetEntryType,
-  normalizedPath,
-  openContentStorage,
-  openFspSession,
-  prepPacket,
-  removeScratchTree,
-  sendIPC,
-  write32,
-  write64,
-  write8,
-  writeStr,
-  writeXDesc
+    F_Tick,
+    GADGET_MEMCPY,
+    allocPage,
+    allocWorkerResources,
+    applyCmifContext,
+    borrowThreadScheduling,
+    buildWaveFrames,
+    findSvcSetCoreMask,
+    call_rop,
+    cloneFsSession,
+    cloneObject,
+    cmifReply,
+    createGateBlock,
+    findLastSendIndex,
+    findSendForPacket,
+    getMountHandle,
+    hex32,
+    ipcCommit,
+    ipcCreateDirectory,
+    ipcCreateFile,
+    ipcFreeSpace,
+    ipcGetEntryType,
+    normalizedPath,
+    openContentStorage,
+    openFspSession,
+    prepPacket,
+    removeScratchTree,
+    sendIPC,
+    write32,
+    write64,
+    write8,
+    writeStr,
+    writeXDesc
 } = coreRuntime;
 
 // ── Setup steps (S1–S10) ────────────────────────────────────────────────────
@@ -54,28 +54,28 @@ export async function borrowRawThreadScheduling() {
 
     if (rawScheduling.priority + 12 > 63) {
         return failedStep("priority-range-too-narrow",
-            "base=" + rawScheduling.priority + "; need=13");
+                          "base=" + rawScheduling.priority + "; need=13");
     }
 
     return {ok: true, rawScheduling};
 }
 
 export async function openFspSessions({helpers}) {
-  let savedHandle;
-  let temporaryHandle;
-  let pktBuf;
-  let rootSession;
-  const handles = {
-    auxiliaryStorageHandle: 0,
-    candidateHandle: 0,
-    extentTriggerHandle: 0,
-    extraStorages: [],
-    pinHandle: 0,
-    rootClones: [],
-    saveClones: [],
-    storageHandle: 0,
-    triggerHandle: 0
-  };
+    let savedHandle;
+    let temporaryHandle;
+    let pktBuf;
+    let rootSession;
+    const handles = {
+        auxiliaryStorageHandle: 0,
+        candidateHandle: 0,
+        extentTriggerHandle: 0,
+        extraStorages: [],
+        pinHandle: 0,
+        rootClones: [],
+        saveClones: [],
+        storageHandle: 0,
+        triggerHandle: 0
+    };
     // S2: Root session + two save clones.
     rootSession = openFspSession();
 
@@ -91,44 +91,44 @@ export async function openFspSessions({helpers}) {
     var saveMount = getMountHandle("save");
 
     if (!saveMount) {
-         cleanupHandles();
+        cleanupHandles();
         return failedStep("save-mount-unavailable");
     }
 
     savedHandle = cloneObject(saveMount.handle, saveMount.objId);
 
     if (!savedHandle) {
-         cleanupHandles();
+        cleanupHandles();
         return failedStep("save-filesystem-clone-failed");
     }
 
     temporaryHandle = cloneObject(saveMount.handle, saveMount.objId);
 
     if (!temporaryHandle) {
-         cleanupHandles();
+        cleanupHandles();
         return failedStep("temporary-filesystem-clone-failed");
     }
 
-  return {ok: true, pktBuf, handles: {
-      ...handles, rootSession, savedHandle, temporaryHandle
-  }};
+    return {ok: true, pktBuf, handles: {
+        ...handles, rootSession, savedHandle, temporaryHandle
+    }};
 }
 
 export async function createScratchTree({
-  config,
-  helpers,
-  handleResources,
-  savedHandle,
-  temporaryHandle
+    config,
+    helpers,
+    handleResources,
+    savedHandle,
+    temporaryHandle
 }) {
-  let SCRATCH_DIR;
-  let abortControlCanonical;
-  let canaryPath;
-  let dirtyFilePath;
-  let segments;
-  let selectedDir;
-  let setupPath;
-  let setupPkt;
+    let SCRATCH_DIR;
+    let abortControlCanonical;
+    let canaryPath;
+    let dirtyFilePath;
+    let segments;
+    let selectedDir;
+    let setupPath;
+    let setupPkt;
     const cleanupHandles = () => helpers.cleanup({
         ...handleResources,
         savedHandle, temporaryHandle
@@ -147,7 +147,7 @@ export async function createScratchTree({
     if (scratchBefore.error !== 0x202) {
         cleanupHandles();
         return failedStep("scratch-path-must-be-absent",
-            "result=" + hex32(scratchBefore.error));
+                          "result=" + hex32(scratchBefore.error));
     }
 
     var spaceBefore = ipcFreeSpace(savedHandle, "/");
@@ -155,7 +155,7 @@ export async function createScratchTree({
     if (spaceBefore.error !== 0 || spaceBefore.bytes <= config.DIRTY_FILE_SIZE + 0x500000) {
         cleanupHandles();
         return failedStep("insufficient-save-free-space",
-            "result=" + hex32(spaceBefore.error) + "; bytes=" +
+                          "result=" + hex32(spaceBefore.error) + "; bytes=" +
             spaceBefore.bytes + "; requiredMoreThan=" +
             (config.DIRTY_FILE_SIZE + 0x500000));
     }
@@ -170,18 +170,18 @@ export async function createScratchTree({
     if (scratchRootResult !== 0 || scratchCommitResult !== 0) {
         removeScratchTree(savedHandle, SCRATCH_DIR); cleanupHandles();
         return failedStep("scratch-root-create-or-commit-failed",
-            "create=" + hex32(scratchRootResult) + "; commit=" +
+                          "create=" + hex32(scratchRootResult) + "; commit=" +
             (scratchCommitResult === null ? "not-run" :
                 hex32(scratchCommitResult)));
     }
 
     var dirtyFileResult = ipcCreateFile(savedHandle, dirtyFilePath,
-        config.DIRTY_FILE_SIZE);
+                                        config.DIRTY_FILE_SIZE);
 
     if (dirtyFileResult !== 0) {
         removeScratchTree(savedHandle, SCRATCH_DIR); cleanupHandles();
         return failedStep("dirty-file-create-failed",
-            "result=" + hex32(dirtyFileResult));
+                          "result=" + hex32(dirtyFileResult));
     }
 
     // Canary chain.
@@ -210,7 +210,7 @@ export async function createScratchTree({
     if (!canaryOk || canaryCreateResult !== 0) {
         removeScratchTree(savedHandle, SCRATCH_DIR); cleanupHandles();
         return failedStep("canary-chain-create-failed",
-            "pathLen=" + canaryPath.length + "; dirs=" +
+                          "pathLen=" + canaryPath.length + "; dirs=" +
             canaryDirectories + "/" + (canaryParts.length - 2) +
             (canaryMkdirFailure ? "; mkdirAt=" + canaryMkdirFailure.index + "; mkdirLen=" + canaryMkdirFailure.pathLength +
                 "; mkdirResult=" + hex32(canaryMkdirFailure.result) : "") + "; create=" + hex32(canaryCreateResult));
@@ -229,7 +229,7 @@ export async function createScratchTree({
     if (abortTransport !== 0) {
         removeScratchTree(savedHandle, SCRATCH_DIR); cleanupHandles();
         return failedStep("abort-control-transport-failed",
-            "transport=" + hex32(abortTransport));
+                          "transport=" + hex32(abortTransport));
     }
 
     abortControlCanonical = cmifReply(setupPkt).result & 0x3FFFFF;
@@ -240,7 +240,7 @@ export async function createScratchTree({
     if (selectedDirectoryResult !== 0) {
         removeScratchTree(savedHandle, SCRATCH_DIR); cleanupHandles();
         return failedStep("selected-directory-create-failed",
-            "result=" + hex32(selectedDirectoryResult));
+                          "result=" + hex32(selectedDirectoryResult));
     }
 
     var running = SCRATCH_DIR;
@@ -251,7 +251,7 @@ export async function createScratchTree({
         if (spanDirectoryResult !== 0) {
             removeScratchTree(savedHandle, SCRATCH_DIR); cleanupHandles();
             return failedStep("span-directory-create-failed",
-                "index=" + i + "; result=" + hex32(spanDirectoryResult));
+                              "index=" + i + "; result=" + hex32(spanDirectoryResult));
         }
     }
     var spanMarkerResult = ipcCreateFile(temporaryHandle, markerPath, 1);
@@ -259,7 +259,7 @@ export async function createScratchTree({
     if (spanMarkerResult !== 0) {
         removeScratchTree(savedHandle, SCRATCH_DIR); cleanupHandles();
         return failedStep("span-marker-create-failed",
-            "result=" + hex32(spanMarkerResult));
+                          "result=" + hex32(spanMarkerResult));
     }
 
     // Commit the full scratch tree so its metadata is no longer dirty
@@ -272,20 +272,20 @@ export async function createScratchTree({
     if (scratchTreeCommitResult !== 0) {
         removeScratchTree(savedHandle, SCRATCH_DIR); cleanupHandles();
         return failedStep("scratch-tree-commit-failed",
-            "result=" + hex32(scratchTreeCommitResult));
+                          "result=" + hex32(scratchTreeCommitResult));
     }
 
-  return {ok: true, SCRATCH_DIR, abortControlCanonical, canaryPath,
-      canaryDirectories, canaryCreateResult, dirtyFilePath, segments,
-      selectedDir, setupPath, setupPkt};
+    return {ok: true, SCRATCH_DIR, abortControlCanonical, canaryPath,
+        canaryDirectories, canaryCreateResult, dirtyFilePath, segments,
+        selectedDir, setupPath, setupPkt};
 }
 
 export async function openStorageAndClones({
-  helpers,
-  handleResources,
-  SCRATCH_DIR,
-  rootSession,
-  savedHandle
+    helpers,
+    handleResources,
+    SCRATCH_DIR,
+    rootSession,
+    savedHandle
 }) {
     let storageHandle;
     const saveClones = [];
@@ -309,7 +309,7 @@ export async function openStorageAndClones({
             removeScratchTree(savedHandle, SCRATCH_DIR);
             cleanupHandles();
             return failedStep("save-filesystem-clone-failed",
-                "index=" + i);
+                              "index=" + i);
         }
 
         saveClones.push(h);
@@ -321,21 +321,21 @@ export async function openStorageAndClones({
             removeScratchTree(savedHandle, SCRATCH_DIR);
             cleanupHandles();
             return failedStep("root-filesystem-clone-failed",
-                "index=" + i);
+                              "index=" + i);
         }
 
         rootClones.push(h);
     }
 
-  return {ok: true, rootClones, saveClones, storageHandle};
+    return {ok: true, rootClones, saveClones, storageHandle};
 }
 
 export async function openTriggerHandles({
-  helpers,
-  handleResources,
-  SCRATCH_DIR,
-  savedHandle,
-  temporaryHandle
+    helpers,
+    handleResources,
+    SCRATCH_DIR,
+    savedHandle,
+    temporaryHandle
 }) {
     let triggerHandle;
     let extentTriggerHandle;
@@ -350,30 +350,30 @@ export async function openTriggerHandles({
     if (!triggerHandle || !extentTriggerHandle) {
         removeScratchTree(savedHandle, SCRATCH_DIR); cleanupHandles();
         return failedStep("trigger-handle-clone-failed",
-            "trigger=" + Boolean(triggerHandle) + "; extent=" +
+                          "trigger=" + Boolean(triggerHandle) + "; extent=" +
             Boolean(extentTriggerHandle));
     }
 
-  return {ok: true, extentTriggerHandle, triggerHandle};
+    return {ok: true, extentTriggerHandle, triggerHandle};
 }
 
 export function allocatePacketBuffers({
-  config,
-  SCRATCH_DIR,
-  canaryPath
+    config,
+    SCRATCH_DIR,
+    canaryPath
 }) {
-  let canaryBufMem;
-  let extentTotal;
-  let fillerBuf0;
-  let fillerBuf1;
-  let fillerDst;
-  let fillerSrc;
-  let fragmentBufs;
-  let guardBuf0;
-  let guardBuf1;
-  let guardPath;
-  let guardPathC;
-  let triggerBuf;
+    let canaryBufMem;
+    let extentTotal;
+    let fillerBuf0;
+    let fillerBuf1;
+    let fillerDst;
+    let fillerSrc;
+    let fragmentBufs;
+    let guardBuf0;
+    let guardBuf1;
+    let guardPath;
+    let guardPathC;
+    let triggerBuf;
     // S6: Packet buffers.
     extentTotal = config.EXTENT_SIZE + 1;
     triggerBuf = allocPage(0x2000);
@@ -399,26 +399,26 @@ export function allocatePacketBuffers({
     writeStr(fillerBuf0, fillerSrc);
     writeStr(fillerBuf1, fillerDst);
 
-  return {ok: true, canaryBufMem, extentTotal, fillerBuf0, fillerBuf1,
-      fillerDst, fillerSrc, fragmentBufs, guardBuf0, guardBuf1, guardPath,
-      guardPathC, triggerBuf};
+    return {ok: true, canaryBufMem, extentTotal, fillerBuf0, fillerBuf1,
+        fillerDst, fillerSrc, fragmentBufs, guardBuf0, guardBuf1, guardPath,
+        guardPathC, triggerBuf};
 }
 
 export function buildIpcRequests({
-  config,
-  canaryBufMem,
-  canaryPath,
-  fillerBuf0,
-  fillerBuf1,
-  fragmentBufs,
-  guardBuf0,
-  guardBuf1,
-  triggerBuf
+    config,
+    canaryBufMem,
+    canaryPath,
+    fillerBuf0,
+    fillerBuf1,
+    fragmentBufs,
+    guardBuf0,
+    guardBuf1,
+    triggerBuf
 }) {
-  let REQ;
-  let clearPkt;
-  let pinPkt;
-  let prePkt;
+    let REQ;
+    let clearPkt;
+    let pinPkt;
+    let prePkt;
     // S7: IPC request packets.
     REQ = [];
     for (var i = 0; i < 13; i++) {
@@ -443,7 +443,7 @@ export function buildIpcRequests({
     // Roles 2-5: fragment cmd 1002
     for (var i = 0; i < 4; i++) {
         prepPacket(REQ[2 + i], (4 | (1 << 16)) >>> 0, 8,
-            [[16, 0x49434653], [24, 1002]]);
+                   [[16, 0x49434653], [24, 1002]]);
         writeXDesc(REQ[2 + i], 8, fragmentBufs[i], config.SLOT_SIZE);
     }
 
@@ -454,7 +454,7 @@ export function buildIpcRequests({
     // Roles 7-8: filler RenameFile (cmd 5)
     for (var idx = 7; idx <= 8; idx++) {
         prepPacket(REQ[idx], (4 | (2 << 16)) >>> 0, 8,
-            [[32, 0x49434653], [40, 5]]);
+                   [[32, 0x49434653], [40, 5]]);
         writeXDesc(REQ[idx], 8, fillerBuf0, 16);
         writeXDesc(REQ[idx], 16, fillerBuf1, 0x7F0, 1);
     }
@@ -478,33 +478,33 @@ export function buildIpcRequests({
 
     // Roles 10-11: guard RenameFile (cmd 5)
     prepPacket(REQ[10], (4 | (2 << 16)) >>> 0, 8,
-        [[32, 0x49434653], [40, 5]]);
+               [[32, 0x49434653], [40, 5]]);
     writeXDesc(REQ[10], 8, guardBuf0, 0x301);
     writeXDesc(REQ[10], 16, guardBuf1, 0x301, 1);
     prepPacket(REQ[11], (4 | (2 << 16)) >>> 0, 8,
-        [[32, 0x49434653], [40, 5]]);
+               [[32, 0x49434653], [40, 5]]);
     writeXDesc(REQ[11], 8, guardBuf0, 0x301);
     writeXDesc(REQ[11], 16, guardBuf1, 0x301, 1);
 
     // Role 12: trigger GetEntryType (cmd 7)
     prepPacket(REQ[12], (4 | (1 << 16)) >>> 0, 8,
-        [[16, 0x49434653], [24, 7]]);
+               [[16, 0x49434653], [24, 7]]);
     writeXDesc(REQ[12], 8, triggerBuf, config.SLOT_SIZE);
 
-  return {ok: true, REQ, clearPkt, pinPkt, prePkt};
+    return {ok: true, REQ, clearPkt, pinPkt, prePkt};
 }
 
 export async function checkPathPair({
-  config,
-  helpers,
-  handleResources,
-  SCRATCH_DIR,
-  fillerDst,
-  fillerSrc,
-  guardPath,
-  guardPathC,
-  rootSession,
-  savedHandle
+    config,
+    helpers,
+    handleResources,
+    SCRATCH_DIR,
+    fillerDst,
+    fillerSrc,
+    guardPath,
+    guardPathC,
+    rootSession,
+    savedHandle
 }) {
     let auxiliaryStorageHandle;
     const cleanupHandles = () => helpers.cleanup({
@@ -517,16 +517,14 @@ export async function checkPathPair({
     var fillerControlOk = true;
 
     if (fillersActive) {
-        var fillerControl = await helpers.checkPathPairQuiet(
-            fillerSrc, 16, fillerDst, 0x7F0,
-            {savedHandle, returnDiagnostics: true});
+        var fillerControl = await helpers.checkPathPairQuiet(fillerSrc, 16, fillerDst, 0x7F0,
+                                                             {savedHandle, returnDiagnostics: true});
         fillerControlOk = fillerControl.ok;
     }
 
     var guardControl = fillerControlOk
-        ? await helpers.checkPathPairQuiet(
-            guardPath, 0x301, guardPathC, 0x301,
-            {savedHandle, returnDiagnostics: true})
+        ? await helpers.checkPathPairQuiet(guardPath, 0x301, guardPathC, 0x301,
+                                           {savedHandle, returnDiagnostics: true})
         : null;
     var guardControlOk = guardControl ? guardControl.ok : null;
     var controlOk = Boolean(fillerControlOk && guardControlOk);
@@ -534,7 +532,7 @@ export async function checkPathPair({
     if (!controlOk) {
         removeScratchTree(savedHandle, SCRATCH_DIR); cleanupHandles();
         return failedStep("path-pair-control-failed",
-            "filler=" + Boolean(fillerControlOk) + "; guard=" +
+                          "filler=" + Boolean(fillerControlOk) + "; guard=" +
             (guardControlOk === null ? "not-run" : Boolean(guardControlOk)));
     }
 
@@ -546,14 +544,14 @@ export async function checkPathPair({
         return failedStep("auxiliary-storage-open-failed");
     }
 
-  return {ok: true, auxiliaryStorageHandle};
+    return {ok: true, auxiliaryStorageHandle};
 }
 
 export function applyCmifContexts({
-  REQ,
-  clearPkt,
-  pinPkt,
-  prePkt
+    REQ,
+    clearPkt,
+    pinPkt,
+    prePkt
 }) {
     // S9: CMIF contexts.
     for (var i = 0; i < 13; i++) {
@@ -567,32 +565,32 @@ export function applyCmifContexts({
     applyCmifContext(clearPkt, 9);
     applyCmifContext(prePkt, 9);
 
-  return {ok: true};
+    return {ok: true};
 }
 
 export async function prepareWaveInfrastructure({
-  helpers,
-  REQ,
-  clearPkt,
-  pinPkt,
-  prePkt,
-  rootClones,
-  saveClones,
-  storageHandle,
-  triggerBuf,
-  triggerHandle,
-  config,
-  rootSession
+    helpers,
+    REQ,
+    clearPkt,
+    pinPkt,
+    prePkt,
+    rootClones,
+    saveClones,
+    storageHandle,
+    triggerBuf,
+    triggerHandle,
+    config,
+    rootSession
 }) {
-  let clearSendIndex;
-  let gates;
-  let pinSendIndex;
-  let preSendIndex;
-  let roleHandles;
-  let sendIndices;
-  let waveData;
-  let waveExtra;
-  let workerResources;
+    let clearSendIndex;
+    let gates;
+    let pinSendIndex;
+    let preSendIndex;
+    let roleHandles;
+    let sendIndices;
+    let waveData;
+    let waveExtra;
+    let workerResources;
     // S10: Wave infrastructure.
     roleHandles = [
         saveClones[0], storageHandle, rootClones[0], rootClones[1],
@@ -626,10 +624,10 @@ export async function prepareWaveInfrastructure({
         triggerFirstByte: 0x2F
     };
 
-  return {ok: true, clearSendIndex, gates, pinSendIndex, preSendIndex, roleHandles, sendIndices, waveData, waveExtra, workerResources};
+    return {ok: true, clearSendIndex, gates, pinSendIndex, preSendIndex, roleHandles, sendIndices, waveData, waveExtra, workerResources};
 }
 
 function failedStep(failureReason, failureDetail) {
-  return {ok: false, failureReason,
-      ...(failureDetail ? {failureDetail} : {})};
+    return {ok: false, failureReason,
+        ...(failureDetail ? {failureDetail} : {})};
 }

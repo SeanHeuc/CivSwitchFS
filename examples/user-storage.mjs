@@ -47,7 +47,7 @@ export async function run() {
     try {
         const packet = allocPage(0x2000);
         const reply = sendDomainCmd(session.handle, session.rootObj, 110,
-            packet, () => write32(packet + 0x30n, 1n), 4);
+                                    packet, () => write32(packet + 0x30n, 1n), 4);
         const objects = reply.ok
             ? readDomainObjects(packet, reply.objCount, 0)
             : [];

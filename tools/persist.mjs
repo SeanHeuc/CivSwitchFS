@@ -30,8 +30,7 @@ function sendAndWait(host, port, code, timeoutMs = 60_000) {
     }
 
     if (!payload.length || payload.length >= MAX_LOADER_BYTES) {
-        return Promise.reject(
-            new Error("Payload is empty or exceeds 500,000 bytes"));
+        return Promise.reject(new Error("Payload is empty or exceeds 500,000 bytes"));
     }
 
     return new Promise((resolve, reject) => {
@@ -59,8 +58,7 @@ function sendAndWait(host, port, code, timeoutMs = 60_000) {
         socket.once("connect", () => socket.end(payload));
         // Show logs when available, without requiring a loader relay.
         socket.on("data", chunk => chunks.push(chunk));
-        socket.once("end", () => finish(
-            null, Buffer.concat(chunks).toString("utf8")));
+        socket.once("end", () => finish(null, Buffer.concat(chunks).toString("utf8")));
         socket.once("error", error => finish(error));
         socket.once("close", hadError => {
             if (settled) {
@@ -129,12 +127,11 @@ async function install(host, port, bootstrapPath, templatePath) {
     const token = randomUUID().replaceAll("-", "");
     console.log("Preparing persistent image...");
 
-    const bootstrapOutput = await runPayload(
-        host,
-        port,
-        'await log("Bootstrap eval started.");' +
+    const bootstrapOutput = await runPayload(host,
+                                             port,
+                                             "await log(\"Bootstrap eval started.\");" +
             bootstrap.toString("ascii") +
-            '\nawait log("Installer ready.");'
+            "\nawait log(\"Installer ready.\");"
     );
 
     if (!bootstrapOutput) {
@@ -161,16 +158,14 @@ async function install(host, port, bootstrapPath, templatePath) {
     }
 
     const installed = "Installed. Restart the game, then Load a game.";
-    const finalOutput = await runPayload(
-        host,
-        port,
-        "await window.__cfsPersistInstaller.installFromTemplate();" + "await log(" + JSON.stringify(installed) + ");",
-        true
+    const finalOutput = await runPayload(host,
+                                         port,
+                                         "await window.__cfsPersistInstaller.installFromTemplate();" + "await log(" + JSON.stringify(installed) + ");",
+                                         true
     );
 
     if (!finalOutput.split(/\r?\n/).includes(installed)) {
-        console.log(
-            "No completion log reached the PC. Wait for " +
+        console.log("No completion log reached the PC. Wait for " +
             `"${installed}" on the Switch before restarting.`
         );
     }
@@ -263,11 +258,10 @@ if (process.argv[1] &&
             });
         }
 
-        await install(
-            options.host,
-            options.port,
-            options.bootstrap,
-            options.template
+        await install(options.host,
+                      options.port,
+                      options.bootstrap,
+                      options.template
         );
     } catch (error) {
         console.error("Persistence failed: " + error.message);

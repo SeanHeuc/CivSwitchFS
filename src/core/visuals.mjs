@@ -69,7 +69,7 @@ export function installLoaderLogPatch() {
 
         if (logOutput) {
             appendLogRows(logOutput, document, messageLines, timestamp,
-                compact, visibleLines);
+                          compact, visibleLines);
             logOutput.scrollTop = logOutput.scrollHeight;
         }
 
@@ -158,7 +158,7 @@ function applyConsoleStyle(output, document) {
 }
 
 function appendLogRows(output, document, lines, timestamp, compact,
-    visibleLines) {
+                       visibleLines) {
     for (const line of lines.slice(-MAX_VISIBLE_LOG_LINES)) {
         const row = document.createElement("div");
         Object.assign(row.style, {

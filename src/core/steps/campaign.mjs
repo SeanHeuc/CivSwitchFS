@@ -6,21 +6,21 @@ import {
 import {formatWaveSummaryLine} from "../wave/summary.mjs";
 
 const {
-  GADGET_MEMSET,
-  allocPage,
-  call_rop,
-  closeHandle,
-  closeReservationGroup,
-  executeWave,
-  frameArgSlot,
-  openReservationGroup,
-  prepareReleaseRequest,
-  readAllocationCounters,
-  resetWaveState,
-  roleSendCode,
-  write32,
-  write64,
-  writeDirtyData
+    GADGET_MEMSET,
+    allocPage,
+    call_rop,
+    closeHandle,
+    closeReservationGroup,
+    executeWave,
+    frameArgSlot,
+    openReservationGroup,
+    prepareReleaseRequest,
+    readAllocationCounters,
+    resetWaveState,
+    roleSendCode,
+    write32,
+    write64,
+    writeDirtyData
 } = coreRuntime;
 
 export const WINDOW_RATE_THRESHOLD = 0.8;
@@ -28,52 +28,52 @@ export const WINDOW_RATE_THRESHOLD = 0.8;
 // ── Canary wave loop (S11) ──────────────────────────────────────────────────
 
 export async function runControlWaveLoop({
-  config,
-  helpers,
-  REQ,
-  dirtyFilePath,
-  extentTriggerHandle,
-  gates,
-  pinHandle,
-  pinPkt,
-  pktBuf,
-  rawScheduling,
-  rootSession,
-  savedHandle,
-  sendIndices,
-  triggerHandle,
-  waveData,
-  waveExtra,
-  workerResources,
-  SCRATCH_DIR,
-  extentTotal,
-  fragmentBufs,
-  segments,
-  selectedDir,
-  triggerBuf,
-  renamePathBuffers = null,
-  clearPkt,
-  clearSendIndex,
-  pinSendIndex,
-  prePkt,
-  preSendIndex,
-  abortControlCanonical,
-  canaryPath,
-  setupPath,
-  setupPkt,
-  shouldStop = null,
-  deferredVerboseLines = null,
-  attemptNumber = null
+    config,
+    helpers,
+    REQ,
+    dirtyFilePath,
+    extentTriggerHandle,
+    gates,
+    pinHandle,
+    pinPkt,
+    pktBuf,
+    rawScheduling,
+    rootSession,
+    savedHandle,
+    sendIndices,
+    triggerHandle,
+    waveData,
+    waveExtra,
+    workerResources,
+    SCRATCH_DIR,
+    extentTotal,
+    fragmentBufs,
+    segments,
+    selectedDir,
+    triggerBuf,
+    renamePathBuffers = null,
+    clearPkt,
+    clearSendIndex,
+    pinSendIndex,
+    prePkt,
+    preSendIndex,
+    abortControlCanonical,
+    canaryPath,
+    setupPath,
+    setupPkt,
+    shouldStop = null,
+    deferredVerboseLines = null,
+    attemptNumber = null
 }) {
-  let canaryQualified;
-  let dirtyWriteBuf;
-  let dirtyWritePkt;
-  let pinFirstWaveQualified;
-  let wavesJoined;
-  let wavesStarted;
-  let workerStateSafe;
-  let nextProfile;
-  let workflowStopReason = null;
+    let canaryQualified;
+    let dirtyWriteBuf;
+    let dirtyWritePkt;
+    let pinFirstWaveQualified;
+    let wavesJoined;
+    let wavesStarted;
+    let workerStateSafe;
+    let nextProfile;
+    let workflowStopReason = null;
     // S11: Control wave loop — the same state machine as the reference run.
     pinFirstWaveQualified = false;
     var abortControlPassed = false;
@@ -94,7 +94,7 @@ export async function runControlWaveLoop({
     var positiveWindowRecords = [];
     var verboseWaveLines = [];
     var stoppedByUser = false;
-  var pinQualificationDiagnostics = null;
+    var pinQualificationDiagnostics = null;
     wavesStarted = 0;
     wavesJoined = 0;
     dirtyWriteBuf = allocPage(config.DIRTY_FILE_SIZE + 0x2000);
@@ -117,13 +117,13 @@ export async function runControlWaveLoop({
         var profile = nextProfile;
 
         if (!writeDirtyData(savedHandle, dirtyFilePath, config.DIRTY_FILE_SIZE,
-                dirtyWriteBuf, dirtyWritePkt)) {
+                            dirtyWriteBuf, dirtyWritePkt)) {
             workflowStopReason = "dirty-write-failed-at-wave-" + (attempt + 1);
             break;
         }
 
         resetWaveState(waveData.frames, waveData.backups, REQ, waveData.pktBackups,
-            gates, waveExtra);
+                       gates, waveExtra);
 
         const waveW9DelayNs = config.roleDelays[9];
 
@@ -147,7 +147,7 @@ export async function runControlWaveLoop({
 
         var renameInputBefore = renamePathBuffers && isVerboseLogging()
             ? helpers.captureRenameInputState(REQ, renamePathBuffers,
-                config.workerRoles) : null;
+                                              config.workerRoles) : null;
 
         // Between-waves snapshot. Peaks are cleared on read, so this window
         // covers everything since the previous wave's post-wave read. Our
@@ -170,14 +170,14 @@ export async function runControlWaveLoop({
 
         var extentProfile = profile === "extent-absent" || profile === "extent-present";
         write64(frameArgSlot(waveData.frames[12].frame, waveData.frames[12].count,
-            sendIndices[12], 0),
-            BigInt(extentProfile ? extentTriggerHandle : triggerHandle));
+                             sendIndices[12], 0),
+                BigInt(extentProfile ? extentTriggerHandle : triggerHandle));
 
         var createPinThisWave = !pinHandle;
         write32(pinPkt + 0x18n, BigInt(createPinThisWave ? 200 : 1009));
 
         var wave = executeWave(waveData.frames, rawScheduling, workerResources,
-            gates, sendIndices, config.workerRoles);
+                               gates, sendIndices, config.workerRoles);
         wavesStarted += wave.started === config.WORKER_COUNT ? 1 : 0;
 
         if (wave.created < config.WORKER_COUNT ||
@@ -195,7 +195,7 @@ export async function runControlWaveLoop({
 
             var relCode = roleSendCode(waveData.frames, 9, sendIndices[9]);
             closeReservationGroup(group,
-                wave.created < config.WORKER_COUNT || relCode !== 0, pktBuf);
+                                  wave.created < config.WORKER_COUNT || relCode !== 0, pktBuf);
             workerStateSafe = wave.workerStateSafe === true;
             break;
         }
@@ -209,16 +209,16 @@ export async function runControlWaveLoop({
         wavesJoined++;
 
         var wResult = helpers.analyzeWave(profile, wave, waveData, group,
-            createPinThisWave, {
-                config, REQ, clearPkt: clearPkt, clearSendIndex: clearSendIndex,
-                gates, pinFirstWaveQualified, pinHandle, pinPkt,
-                pinSendIndex: pinSendIndex, pktBuf, prePkt: prePkt,
-                preSendIndex: preSendIndex, rootSession, sendIndices,
-                abortControlCanonical: abortControlCanonical,
-                canaryPath: canaryPath, savedHandle, setupPath: setupPath,
-                setupPkt: setupPkt, renamePathBuffers,
-                renameInputBefore
-            });
+                                          createPinThisWave, {
+                                              config, REQ, clearPkt: clearPkt, clearSendIndex: clearSendIndex,
+                                              gates, pinFirstWaveQualified, pinHandle, pinPkt,
+                                              pinSendIndex: pinSendIndex, pktBuf, prePkt: prePkt,
+                                              preSendIndex: preSendIndex, rootSession, sendIndices,
+                                              abortControlCanonical: abortControlCanonical,
+                                              canaryPath: canaryPath, savedHandle, setupPath: setupPath,
+                                              setupPkt: setupPkt, renamePathBuffers,
+                                              renameInputBefore
+                                          });
         pinHandle = wResult.pinHandle;
         pinFirstWaveQualified = wResult.pinFirstWaveQualified;
 
@@ -340,8 +340,7 @@ export async function runControlWaveLoop({
         }
 
         if (isVerboseLogging()) {
-            verboseWaveLines.push(formatWaveSummaryLine(
-                attempt + 1, profile, wResult, null, config));
+            verboseWaveLines.push(formatWaveSummaryLine(attempt + 1, profile, wResult, null, config));
             var rt = wResult.roleTimings;
 
             if (rt) {
@@ -354,8 +353,7 @@ export async function runControlWaveLoop({
                         parts.push(config.roleShort[ri] + "=" + Math.round(t.durationUs));
                     }
                 }
-                verboseWaveLines.push(
-                    "       ipc-µs: " + parts.join(" "));
+                verboseWaveLines.push("       ipc-µs: " + parts.join(" "));
             }
 
             // Defer string formatting until after the loop to avoid stretching
@@ -390,8 +388,7 @@ export async function runControlWaveLoop({
 
     if (Array.isArray(deferredVerboseLines)) {
         if (verboseWaveLines.length) {
-            deferredVerboseLines.push(
-                "======== ATTEMPT " + attemptNumber + " WAVE DETAILS ========");
+            deferredVerboseLines.push("======== ATTEMPT " + attemptNumber + " WAVE DETAILS ========");
             deferredVerboseLines.push(...verboseWaveLines);
         }
     } else {
@@ -436,17 +433,17 @@ export async function runControlWaveLoop({
     }
 
     return {ok: true, canaryQualified, dirtyWriteBuf, dirtyWritePkt,
-      pinFirstWaveQualified, pinHandle, wavesJoined, wavesStarted,
-      workerStateSafe, campaignState, controlsQualified, nextProfile,
-      stoppedByUser,
-      workflowStopReason,
-      profileCounts,
-      abortControlPassed, abortHoleControlPassed, extentQualified,
-      negativeControlPassed, positiveAttempts,
-      positiveWindows, positiveWindowFlips, positiveObservedRedirects,
-      positiveOutsideWindowFlips, positiveQualifiedFlips,
-      positiveHealthFailures, positiveGateFailures, positiveWindowRecords,
-      timingAdjustment, timingSchedule, pinQualificationDiagnostics};
+        pinFirstWaveQualified, pinHandle, wavesJoined, wavesStarted,
+        workerStateSafe, campaignState, controlsQualified, nextProfile,
+        stoppedByUser,
+        workflowStopReason,
+        profileCounts,
+        abortControlPassed, abortHoleControlPassed, extentQualified,
+        negativeControlPassed, positiveAttempts,
+        positiveWindows, positiveWindowFlips, positiveObservedRedirects,
+        positiveOutsideWindowFlips, positiveQualifiedFlips,
+        positiveHealthFailures, positiveGateFailures, positiveWindowRecords,
+        timingAdjustment, timingSchedule, pinQualificationDiagnostics};
 }
 
 // Retune only between complete attempts. Positive-profile waves are the sole
@@ -511,8 +508,8 @@ function proposePositiveTimingAdjustment(records, config) {
             for (const missingRole of new Set(record.shapeMissing || [])) {
                 if (missingRole === "guard1" ||
                     config.roleLabels.indexOf(missingRole) < 0) {
-                        continue;
-                    }
+                    continue;
+                }
 
                 const timing = timings[missingRole];
 
@@ -540,8 +537,7 @@ function proposePositiveTimingAdjustment(records, config) {
                 const midpoint =
                     (timing.relStartUs + timing.relEndUs) / 2;
                 (corrections[missingRole] ||
-                    (corrections[missingRole] = [])).push(
-                        targetMidpoint - midpoint);
+                    (corrections[missingRole] = [])).push(targetMidpoint - midpoint);
             }
         }
         const ranked = Object.entries(corrections)
@@ -550,8 +546,8 @@ function proposePositiveTimingAdjustment(records, config) {
 
         if (!ranked.length || (ranked[1] &&
             ranked[0][1].length === ranked[1][1].length)) {
-                return null;
-            }
+            return null;
+        }
 
         role = ranked[0][0];
         samples = ranked[0][1];
@@ -564,11 +560,11 @@ function proposePositiveTimingAdjustment(records, config) {
 
     if (!Number.isFinite(correctionUs) ||
         Math.abs(correctionUs) < TIMING_NOISE_FLOOR_US) {
-            return null;
-        }
+        return null;
+    }
 
     const stepUs = Math.max(-TIMING_MAX_STEP_US,
-        Math.min(TIMING_MAX_STEP_US, correctionUs));
+                            Math.min(TIMING_MAX_STEP_US, correctionUs));
     const roleIndex = config.roleLabels.indexOf(role);
     const isGuard = role === "guard0" || role === "guard1";
     const delayIndex = isGuard ? roleIndex - 10 : roleIndex;
@@ -589,12 +585,12 @@ function proposePositiveTimingAdjustment(records, config) {
 
     if (delayIndex > 0) {
         minDelay = Math.max(minDelay,
-            delays[delayIndex - 1] + TIMING_MIN_ROLE_GAP_NS);
+                            delays[delayIndex - 1] + TIMING_MIN_ROLE_GAP_NS);
     }
 
     if (delayIndex + 1 < delays.length) {
         maxDelay = Math.min(maxDelay,
-            delays[delayIndex + 1] - TIMING_MIN_ROLE_GAP_NS);
+                            delays[delayIndex + 1] - TIMING_MIN_ROLE_GAP_NS);
     }
 
     if (minDelay > maxDelay) {
@@ -602,7 +598,7 @@ function proposePositiveTimingAdjustment(records, config) {
     }
 
     const after = Math.max(minDelay, Math.min(maxDelay,
-        before + Math.round(stepUs * 1000)));
+                                              before + Math.round(stepUs * 1000)));
     const actualStepUs = (after - before) / 1000;
 
     if (!actualStepUs) {
@@ -653,8 +649,7 @@ function formatWaveVectorLine(record, config) {
         "abort=" + (result.triggerAborted ? 1 : 0),
         "postHealthy=" + (result.postCanaryHealth.healthy ? 1 : 0),
         "postTransport=" + result.postCanaryHealth.transport,
-        "postRes=0x" + Number(
-            result.postCanaryHealth.result).toString(16),
+        "postRes=0x" + Number(result.postCanaryHealth.result).toString(16),
         "postType=" + result.postCanaryHealth.type,
         "changed=" + (result.changedPaths.length
             ? result.changedPaths.join(",") : "-"),

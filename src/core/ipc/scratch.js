@@ -36,8 +36,7 @@ function createScratchTree(handle, config) {
     var segments = config.spanSegments || ["S0A", "S1A", "S2A"];
 
     var salt = (Number(call_rop(F_Tick) & 0xFFFFFFn)).toString(16);
-    var canaryPath = normalizedPath(
-        config.scratchDir + "/" + salt + "_canary", canaryLen);
+    var canaryPath = normalizedPath(config.scratchDir + "/" + salt + "_canary", canaryLen);
     logs.push("canary path length=" + canaryPath.length + " (target " + canaryLen + ")");
 
     // Root directory

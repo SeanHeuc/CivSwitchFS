@@ -10,8 +10,7 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import esbuild from "esbuild";
 
-export const ROOT = path.resolve(
-    path.dirname(fileURLToPath(import.meta.url)), "..");
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC_DIR = path.join(ROOT, "src");
 export const CORE_DIR = path.join(SRC_DIR, "core");
 export const DEFAULT_ENTRY = path.join(SRC_DIR, "core.js");
@@ -90,8 +89,7 @@ export async function buildPayload({
     if (!debug && !bundleMinified &&
         Buffer.byteLength(payload, "utf8") > MAX_PAYLOAD_BYTES) {
         result = await build(true);
-        payload = await minifyWhitespace(
-            makePayload(result.outputFiles[0].text, apiEntries)
+        payload = await minifyWhitespace(makePayload(result.outputFiles[0].text, apiEntries)
         );
         bundleMinified = true;
     }

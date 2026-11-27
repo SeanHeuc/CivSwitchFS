@@ -107,13 +107,11 @@ for (const filePath of sourceFiles) {
 reports.sort((left, right) =>
     left.file.localeCompare(right.file) || left.line - right.line);
 for (const report of reports) {
-    console.warn(
-        `${report.file}:${report.line}:${report.column}: warning ` +
+    console.warn(`${report.file}:${report.line}:${report.column}: warning ` +
         `if test has ${report.count} atomic predicates ` +
         `(limit ${MAX_IF_PREDICATES}); extract a named boolean helper ` +
         `without changing predicate order`);
 }
 
-console.log(
-    `Predicate style check: ${reports.length} warning(s); ` +
+console.log(`Predicate style check: ${reports.length} warning(s); ` +
     `limit is ${MAX_IF_PREDICATES} atomic predicates per if`);

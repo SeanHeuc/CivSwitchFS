@@ -39,7 +39,7 @@ function closeDomainObjectNow(sessionHandle, objectId, pktBuf) {
 // Close an unwrapped group. If individual CloseObject requests fail, closing
 // the owner session still releases its domain table and remaining objects.
 function closeUnwrappedReservationGroup(sessionHandle, rootCopy,
-    reservationObjectIds, pktBuf) {
+                                        reservationObjectIds, pktBuf) {
     for (var i = reservationObjectIds.length - 1; i >= 0; i--) {
         closeDomainObjectNow(sessionHandle, reservationObjectIds[i], pktBuf);
     }
@@ -160,7 +160,7 @@ function openReservationGroup(readerSession, pktBuf, count) {
         // fresh session; workers have not started, so no wave state is live.
         if (!reservationsComplete || !countersAvailable) {
             closeUnwrappedReservationGroup(sessionHandle, rootCopy,
-                reservationObjectIds, pktBuf);
+                                           reservationObjectIds, pktBuf);
 
             if (!reservationsComplete && attempt < maxGroupAttempts) {
                 continue;
@@ -184,7 +184,7 @@ function openReservationGroup(readerSession, pktBuf, count) {
                 Number(allocationDelta).toString(16) + " expected=0x" +
                 expectedAllocation.toString(16);
             closeUnwrappedReservationGroup(sessionHandle, rootCopy,
-                reservationObjectIds, pktBuf);
+                                           reservationObjectIds, pktBuf);
 
             if (attempt < maxGroupAttempts) {
                 continue;
@@ -208,7 +208,7 @@ function openReservationGroup(readerSession, pktBuf, count) {
 
         if (!outer) {
             closeUnwrappedReservationGroup(sessionHandle, rootCopy,
-                reservationObjectIds, pktBuf);
+                                           reservationObjectIds, pktBuf);
             return {
                 ok: false, error: "group wrap SFCO=" + hex32(wrapped.result),
                 reserved: reservationSuccessCount, failures: reservationFailures,
@@ -255,6 +255,6 @@ function closeReservationGroup(group, outerStillOpen, pktBuf) {
 function prepareReleaseRequest(sendPkt, frames, sendIndices, group) {
     writeDomainRequestHeader(sendPkt, group.outer);
     write64(frameArgSlot(frames[RELEASE_SLOT].frame,
-        frames[RELEASE_SLOT].count, sendIndices[RELEASE_SLOT], 0),
-        BigInt(group.session));
+                         frames[RELEASE_SLOT].count, sendIndices[RELEASE_SLOT], 0),
+            BigInt(group.session));
 }

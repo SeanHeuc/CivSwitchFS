@@ -69,8 +69,7 @@ for (const file of payloadFiles) {
     for (const match of source.matchAll(/coreRuntime\.([A-Za-z_$][\w$]*)/g)) {
         usedBindings.add(match[1]);
     }
-    for (const match of source.matchAll(
-        /const\s*\{([\s\S]*?)\}\s*=\s*coreRuntime\s*;/g)) {
+    for (const match of source.matchAll(/const\s*\{([\s\S]*?)\}\s*=\s*coreRuntime\s*;/g)) {
         for (const name of match[1].split(",")) {
             const trimmed = name.trim();
 
@@ -220,8 +219,7 @@ function assertConditionalLayout(files) {
                         continue;
                     }
 
-                    if (!hasBlankLineBetween(
-                        previous.loc.end.line, current.loc.start.line)) {
+                    if (!hasBlankLineBetween(previous.loc.end.line, current.loc.start.line)) {
                         offenders.push(relativePath + ":" +
                             current.loc.start.line +
                             " (missing blank line around if/else block)");
@@ -399,8 +397,7 @@ assertStyle(ownedFiles);
 assertConditionalLayout(ownedFiles);
 assertVocabularyCoverage();
 
-console.log(
-    `OK: ${sourceFiles.length} source files; payload ${built.bytes} bytes` +
+console.log(`OK: ${sourceFiles.length} source files; payload ${built.bytes} bytes` +
     (built.identifiersMinified ? " (ESM identifiers minified)" : "") +
     (built.minified ? " (full bundle minification for loader limit)" : "")
 );
