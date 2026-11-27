@@ -712,23 +712,6 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
         return canonicalResultCode(r) === 0x202;
     });
 
-    var window = Boolean(reservationExpected &&
-        wave.done === config.WORKER_COUNT &&
-        transportOk === config.WORKER_COUNT &&
-        wave.joined === config.WORKER_COUNT &&
-        protectedDone === config.protectedRoles.length &&
-        releaseWasSent &&
-        Number(wave.signalResult) === 0 && trigSpan &&
-        overlap.shapeCount === config.OVERLAP_COUNT &&
-        overlap.receiveMarginUs !== null && overlap.receiveMarginUs >= 300 &&
-        !triggerAborted && tailsExpected && commitResult === 0 &&
-        readResult === 0 && pathsExpected &&
-        pinShapeOk && clearReply.result === 0 &&
-        preReply.result === 0 && restored && pinCostOk &&
-        (!createPinThisWave || pinWindowOk) && pinFirstWaveQualified &&
-        preReleaseUsed !== null &&
-        preReleaseUsed >= config.WINDOW_MINIMUM_CACHE_HELD);
-
     var postCanaryHealthy = health.transport === 0 &&
         health.result === 0 && health.type === 1;
     var triggerCanonical = triggerResult & 0x3FFFFF;
@@ -842,7 +825,7 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
         canaryRedirect: profile === "positive" && wc.ok && canaryRedirect && postCanaryHealthy,
         extentQualified: profile === "extent-present" && wc.ok && selectedMarker &&
             canaryResult === 0 && canaryType === 1 && postCanaryHealthy,
-        negativeControl: profile === "negative" && window && !triggerAborted &&
+        negativeControl: profile === "negative" && wc.ok && !triggerAborted &&
             triggerCanonical === 0x2EEC02 && canaryResult === 0 &&
             canaryType === 1 && postCanaryHealthy,
         abortControl: triggerAborted && scv === 1 &&
