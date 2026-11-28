@@ -496,6 +496,9 @@ async function runTrackedAttempt(usePreReservation = false,
         !attemptState.pidPromotionVerified &&
         !attemptState.retainedEndpointActive &&
         attemptState.cacheRetirementVerified &&
+        attemptState.cleanupVerified &&
+        attemptState.primaryHandlesClosed &&
+        attemptState.endpointRetirementVerified &&
         attemptState.workerStateSafe && attemptState.workersQuiesced &&
         attemptState.holeAbsentVerified && trackingEnded && nativeMemory.ok);
 

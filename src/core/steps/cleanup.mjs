@@ -300,13 +300,13 @@ export async function retireCandidateCacheAndClose({
     if (candidateHandle && candidateCloseSafe) {
         try {
             candidateCloseResult = Number(closeHandle(candidateHandle)) >>> 0;
-            candidateHandle = 0;
 
-            if (candidateCloseResult !== 0) {
+            if (candidateCloseResult === 0) {
+                candidateHandle = 0;
+            } else {
                 retirementFailureReason = "candidate-close-failed";
             }
         } catch (closeError) {
-            candidateHandle = 0;
             retirementFailureReason = "candidate-close-threw: " +
                 closeError.message;
         }
