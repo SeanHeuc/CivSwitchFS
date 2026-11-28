@@ -20,7 +20,22 @@ const ENTRY_INDENT = " ".repeat(8);
 const CLOSING_INDENT = " ".repeat(4);
 
 // Provided by the loader or by GameFace itself, never declared by a core file.
-const NATIVE_GLOBALS = ["Network", "Sound", "free", "gc", "malloc", "sdk_base"];
+const NATIVE_GLOBALS = [
+    "AF_INET",
+    "Network",
+    "SOCK_DGRAM",
+    "Sound",
+    "__CIV_BUILD_PROFILE__",
+    "bind",
+    "connect",
+    "free",
+    "gc",
+    "malloc",
+    "recv",
+    "sdk_base",
+    "send",
+    "socket"
+];
 
 function main() {
     const source = fs.readFileSync(CONFIG_PATH, "utf8");

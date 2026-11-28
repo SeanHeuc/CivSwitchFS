@@ -34,12 +34,18 @@ export function log(message) {
 /// Info without the String() dance at every call site. Used by the overlay's
 /// detail lines, which are numerous and none of them a step in progress.
 export function emitInfo(message) {
-    if (!message) return Promise.resolve();
+    if (!message) {
+        return Promise.resolve();
+    }
+
     return globalThis.log(logLine("info", String(message)));
 }
 
 export async function verboseLog(message) {
-    if (!verboseLogging || !message) return;
+    if (!verboseLogging || !message) {
+        return;
+    }
+
     await globalThis.log(logLine("debug", String(message)));
 }
 
@@ -49,13 +55,19 @@ export async function verboseLog(message) {
 /// routing it through verboseLog() would silently drop it. It is debug-level
 /// either way: the panel never shows it, the development channel always gets it.
 export function debugLog(message) {
-    if (!message) return Promise.resolve();
+    if (!message) {
+        return Promise.resolve();
+    }
+
     return globalThis.log(logLine("debug", String(message)));
 }
 
 /// A result the user was waiting for. Green on the panel and in the socket log.
 export async function emitOk(message) {
-    if (!message) return;
+    if (!message) {
+        return;
+    }
+
     await globalThis.log(logLine("ok", String(message)));
 }
 
@@ -63,6 +75,9 @@ export async function emitOk(message) {
 /// here means the socket log says so too, instead of calling every stop a
 /// "stage".
 export async function emitError(message) {
-    if (!message) return;
+    if (!message) {
+        return;
+    }
+
     await globalThis.log(logLine("err", String(message)));
 }

@@ -10,8 +10,7 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import esbuild from "esbuild";
 
-export const ROOT = path.resolve(
-    path.dirname(fileURLToPath(import.meta.url)), "..");
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC_DIR = path.join(ROOT, "src");
 export const CORE_DIR = path.join(SRC_DIR, "core");
 export const DEFAULT_ENTRY = path.join(SRC_DIR, "core.js");
@@ -89,28 +88,33 @@ export async function buildPayload({
 
     let result = await build(minify);
     let payload = makePayload(result.outputFiles[0].text, apiEntries);
-    if (!debug) payload = await minifyWhitespace(payload);
+
+    if (!debug) {
+        payload = await minifyWhitespace(payload);
+    }
+
     let bundleMinified = minify && !debug;
 
     if (!debug && !bundleMinified &&
         Buffer.byteLength(payload, "utf8") > MAX_PAYLOAD_BYTES) {
         result = await build(true);
-        payload = await minifyWhitespace(
-            makePayload(result.outputFiles[0].text, apiEntries)
+        payload = await minifyWhitespace(makePayload(result.outputFiles[0].text, apiEntries)
         );
         bundleMinified = true;
     }
 
     const bytes = Buffer.byteLength(payload, "utf8");
+
     if (bytes > PAYLOAD_WARN_BYTES && bytes <= MAX_PAYLOAD_BYTES) {
         console.warn("payload is " + bytes + " of " + MAX_PAYLOAD_BYTES +
-            " bytes; the next feature will not fit without raising the cap " +
-            "and re-verifying the startup allocation");
+            " bytes; the next feature will not fit without raising the cap " + "and re-verifying the startup allocation");
     }
-    if (bytes > MAX_PAYLOAD_BYTES)
+
+    if (bytes > MAX_PAYLOAD_BYTES) {
         throw new Error(debug
             ? "unminified debug payload exceeds the 500 KB loader limit"
             : "bundled payload exceeds the 500 KB loader limit");
+    }
 
     const modules = Object.keys(result.metafile.inputs)
         .filter(file => !file.includes("node_modules"))
@@ -154,8 +158,9 @@ export function coreBindingNames() {
         // be exposed to the ESM bundle without changing those legacy modules.
         const declaration =
             /^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)|^(?:var|let|const)\s+([A-Za-z_$][\w$]*)/gm;
-        for (const match of source.matchAll(declaration))
+        for (const match of source.matchAll(declaration)) {
             names.add(match[1] || match[2]);
+        }
     }
     return [...names];
 }

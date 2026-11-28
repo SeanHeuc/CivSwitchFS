@@ -20,7 +20,7 @@ const CORE_SHA256_UPSTREAM =
 // it makes a merge or an accidental edit fail at build time instead of shipping
 // a bootstrap nobody reviewed. The error below prints the new value.
 const CORE_SHA256 =
-    "79c4332cbbb160c47a2afd08e1f2e3956a14b35acacbd41ab7e0701b1a882b31";
+    "7d43358dfee392223f2bdbf3652cba6cf54f7178a45a2479d6caeaa5ac505102";
 const TEMPLATE_SHA256 =
     "32fa8a0d6dd0a480d8e541e63ea44c4619bc6f7be4282cfc3cb6a4f6d305dfae";
 const DECODER_SHA256 =
@@ -40,8 +40,11 @@ export async function buildPersistentImage(options = {}) {
     const debugPayload = options.debugPayload === true;
     const minifyPayload = options.minifyPayload === true;
     const debugUi = options.debugUi === true;
-    if (debugPayload && minifyPayload)
+
+    if (debugPayload && minifyPayload) {
         throw new Error("Choose either --debug-payload or --minify-payload");
+    }
+
     const corePath = options.corePath || path.join(PERSIST_DIR, "core.js");
     const templatePath = options.templatePath || path.join(PERSIST_DIR, "save_template.bin");
     const decoderPath = options.decoderPath || path.join(PERSIST_DIR, "compress_stage.js");
@@ -56,6 +59,7 @@ export async function buildPersistentImage(options = {}) {
         readFile(path.join(ROOT, "package.json"), "utf8")
     ]);
     const actualCoreSha = sha256(core);
+
     if (actualCoreSha !== CORE_SHA256) {
         const upstream = actualCoreSha === CORE_SHA256_UPSTREAM;
         // Print both hashes. The old message said "update CORE_SHA256" without
@@ -67,27 +71,35 @@ export async function buildPersistentImage(options = {}) {
             "  actual:   " + actualCoreSha + "\n" +
             (upstream
                 ? "  (pristine upstream; this build expects the ui branch version)"
-                : "  (if this edit is intended, update CORE_SHA256 in " +
-                  "tools/persist-build.mjs to the actual value above)"));
+                : "  (if this edit is intended, update CORE_SHA256 in " + "tools/persist-build.mjs to the actual value above)"));
     }
-    if (sha256(template) !== TEMPLATE_SHA256)
+
+    if (sha256(template) !== TEMPLATE_SHA256) {
         throw new Error("Template Civ VII non reconnu: empreinte différente");
-    if (sha256(decoderSource) !== DECODER_SHA256)
+    }
+
+    if (sha256(decoderSource) !== DECODER_SHA256) {
         throw new Error("Décodeur de stage non reconnu: empreinte différente");
+    }
+
     if (!upstreamLicense.includes("Copyright (c) 2026 Gezine") ||
-        !upstreamLicense.includes("Permission is hereby granted"))
+        !upstreamLicense.includes("Permission is hereby granted")) {
         throw new Error("CivSwitch bootstrap license not recognized");
+    }
 
     const decoderMatch = decoderSource.match(/const DECODER = `([\s\S]*?)`;/);
-    if (!decoderMatch) throw new Error("Stage decoder not found");
+
+    if (!decoderMatch) {
+        throw new Error("Stage decoder not found");
+    }
+
     // Declared here: it is injected into the standalone before the panel, and
     // used again below to build the save stage.
     const decoder = decoderMatch[1];
     // The standalone is the first thing stage two runs, so it carries the
     // banner: version from packages/userland/version.json (one source for both
     // stages), stamp from the firmware build so both stages agree.
-    const versionMeta = JSON.parse(await readFile(
-        path.join(USERLAND_LIB, "..", "version.json"), "utf8"));
+    const versionMeta = JSON.parse(await readFile(path.join(USERLAND_LIB, "..", "version.json"), "utf8"));
     const buildStamp = (process.env.CIV_BUILD_UTC || new Date().toISOString())
         .replace(/\.\d+Z$/, "Z");
     const identity =
@@ -107,7 +119,7 @@ export async function buildPersistentImage(options = {}) {
         buildPanelPrelude()
     ]);
     const visualCore = injectPersistedVisuals(core, panelPrelude,
-        identity + decoder);
+                                              identity + decoder);
     // The panel is what stage two draws. Two separate ways this has failed:
     // the prelude missing entirely, and the prelude landing *below* the calls
     // that use it (the file is minified in place, so the order is the anchor's
@@ -116,21 +128,24 @@ export async function buildPersistentImage(options = {}) {
     const preludeAt = visualCore.indexOf("__CIV_AUTOLOADER_PANEL__");
     const logCallAt = visualCore.indexOf("installLog();");
     const mountCallAt = visualCore.indexOf("mountAutoloaderUI();");
+
     if (preludeAt < 0 || logCallAt < 0 || mountCallAt < 0 ||
         preludeAt > logCallAt || preludeAt > mountCallAt) {
         throw new Error(
-            "The autoloader panel did not make it into the persist payload " +
-            "above its first use: prelude@" + preludeAt +
+            "The autoloader panel did not make it into the persist payload " + "above its first use: prelude@" + preludeAt +
             " installLog()@" + logCallAt + " mountAutoloaderUI()@" +
             mountCallAt + ". Check buildPanelPrelude() and PANEL_ANCHOR.");
     }
+
     const assembled = injectPayload(visualCore, payload.payload,
-        options.manualPayload === true);
+                                    options.manualPayload === true);
+
     if (options.manualPayload === true) {
         const manualPath = path.join(outputDir, "tcp-payload.js");
         await writeFile(manualPath, payload.payload, "ascii");
         console.log("manual payload written: " + manualPath);
     }
+
     // Keep every outer lexical name visible to the direct eval in the payload.
     // Whitespace-only minification keeps the bootstrap's compatibility contract.
     const transformed = await esbuild.transform(assembled, {
@@ -144,8 +159,10 @@ export async function buildPersistentImage(options = {}) {
     });
     const standalone = transformed.code.trim() + "\n";
     const compressed = deflateRawSync(Buffer.from(standalone, "ascii"), {level: 9});
-    if (inflateRawSync(compressed).toString("ascii") !== standalone)
+
+    if (inflateRawSync(compressed).toString("ascii") !== standalone) {
         throw new Error("Stage compression round-trip failed");
+    }
 
     const encoded = compressed.toString("base64");
     const decodeExpression = "str(inflate(B64(" + JSON.stringify(encoded) + ")))";
@@ -155,9 +172,12 @@ export async function buildPersistentImage(options = {}) {
         licenseBlock("CivSwitch", upstreamLicense) +
         decoder + "\neval(" + decodeExpression + ");\n";
     const stageBytes = Buffer.from(stage, "ascii");
-    if (!/^[\x00-\x7f]*$/.test(stage) || stageBytes.length > MAX_STAGE_BYTES)
+
+    // oxlint-disable-next-line no-control-regex -- ASCII-only payload check
+    if (!/^[\x00-\x7f]*$/.test(stage) || stageBytes.length > MAX_STAGE_BYTES) {
         throw new Error(
             "Persistent image too large or contains non-ASCII characters");
+    }
 
     const image = {
         profile: PROFILE,
@@ -169,9 +189,8 @@ export async function buildPersistentImage(options = {}) {
         debugPayload,
         minifyPayload
     };
-    const sources = await Promise.all(
-        ["save-codec", "save-fs", "installer"].map(name =>
-            readFile(path.join(PERSIST_DIR, name + ".js"), "utf8"))
+    const sources = await Promise.all(["save-codec", "save-fs", "installer"].map(name =>
+        readFile(path.join(PERSIST_DIR, name + ".js"), "utf8"))
     );
     const persistCore = `var __cfsPersistCore = {
         sdk_base:sdk_base, read32:read32, read64:read64, read8:read8,
@@ -217,23 +236,25 @@ export async function buildPersistentImage(options = {}) {
         window.__cfsPersistInstaller.offer(${JSON.stringify(image)});
         log('CivSwitchFS persistence installer ready.');
     `;
-    const bootstrap = await esbuild.transform(
-        sources.join("\n;\n") + "\n" + persistCore + "\n" + installerEntry,
-        {
-            loader: "js",
-            target: "es2020",
-            minifyWhitespace: true,
-            minifyIdentifiers: false,
-            minifySyntax: false,
-            charset: "ascii",
-            legalComments: "none"
-        }
+    const bootstrap = await esbuild.transform(sources.join("\n;\n") + "\n" + persistCore + "\n" + installerEntry,
+                                              {
+                                                  loader: "js",
+                                                  target: "es2020",
+                                                  minifyWhitespace: true,
+                                                  minifyIdentifiers: false,
+                                                  minifySyntax: false,
+                                                  charset: "ascii",
+                                                  legalComments: "none"
+                                              }
     );
     const bootstrapText = bootstrap.code.trim() + "\n";
+
+    // oxlint-disable-next-line no-control-regex -- ASCII-only payload check
     if (!/^[\x00-\x7f]*$/.test(bootstrapText) ||
-        Buffer.byteLength(bootstrapText, "ascii") >= MAX_LOADER_BYTES)
+        Buffer.byteLength(bootstrapText, "ascii") >= MAX_LOADER_BYTES) {
         throw new Error(
             "Installer bootstrap too large or contains non-ASCII characters");
+    }
 
     const probe = decoder + "\nvar decoded = " + decodeExpression + ";\n" +
         "log('STAGE DECODE ' + (decoded.length === " + standalone.length +
@@ -264,6 +285,7 @@ export async function buildPersistentImage(options = {}) {
         writeFile(path.join(outputDir, "install-image.json"), JSON.stringify(manifest, null, 2) + "\n")
     ]);
     let payloadMode;
+
     if (image.debugPayload) {
         payloadMode = "diagnostic, not minified";
     } else if (image.minifyPayload) {
@@ -271,8 +293,8 @@ export async function buildPersistentImage(options = {}) {
     } else {
         payloadMode = "whitespace compacted, names preserved";
     }
-    console.log(
-        `Persistent image: ${image.bytes} bytes; bootstrap: ` +
+
+    console.log(`Persistent image: ${image.bytes} bytes; bootstrap: ` +
         `${Buffer.byteLength(bootstrapText)} bytes; payload: ${payload.bytes}` +
         ` bytes (${payloadMode}).`
     );
@@ -354,8 +376,9 @@ async function buildPanelPrelude() {
 }
 
 function injectPersistedVisuals(core, panelPrelude, decoder) {
-    if (core.split(PANEL_ANCHOR).length !== 2)
+    if (core.split(PANEL_ANCHOR).length !== 2) {
         throw new Error("Bootstrap CivSwitch non reconnu: visual anchor ambiguous");
+    }
 
     // The same inflate/str the save stage is built with. The loader needs it
     // to expand a compressed payload: deflateRaw takes the 358 KiB payload to
@@ -367,15 +390,15 @@ function injectPersistedVisuals(core, panelPrelude, decoder) {
     // console. That is the second UI that kept appearing: two surfaces, two
     // styles, one product. The panel and its pipeline are now the only draw
     // path, and persist/core.js throws rather than falling back to anything.
-    return core.replace(
-        PANEL_ANCHOR,
-        decoder + "\n" + panelPrelude + "\n" + PANEL_ANCHOR
+    return core.replace(PANEL_ANCHOR,
+                        decoder + "\n" + panelPrelude + "\n" + PANEL_ANCHOR
     );
 }
 
 function injectPayload(core, payload, manualPayload) {
-    if (core.split(BOOTSTRAP_ANCHOR).length !== 2)
+    if (core.split(BOOTSTRAP_ANCHOR).length !== 2) {
         throw new Error("Bootstrap CivSwitch non reconnu: anchor ambiguous");
+    }
 
     if (manualPayload) {
         // Do not embed the payload. The TCP listener then runs normally: the
@@ -391,7 +414,7 @@ function injectPayload(core, payload, manualPayload) {
     // The persistent save is offline: after the autoloader finishes, do not
     // fall through to the TCP loader's "network down" wait loop.
     return core.replace(BOOTSTRAP_ANCHOR,
-        standaloneEntry(payload) + "\n            return;\n" + BOOTSTRAP_ANCHOR);
+                        standaloneEntry(payload) + "\n            return;\n" + BOOTSTRAP_ANCHOR);
 }
 
 function licenseBlock(label, license) {
@@ -406,47 +429,69 @@ function readOptions(args) {
         // sources keep their names. It costs 26% of the payload, so it is on by
         // default; --keep-names is for reading a stack trace.
         minifyPayload: true,
+        minifySpecified: false,
         manualPayload: false,
         debugUi: process.env.CIV_DEBUG_UI === "1"
     };
     for (let index = 0; index < args.length; index++) {
         const arg = args[index];
+
         if (arg === "--show-text") {
             options.showText = true;
             continue;
         }
+
         if (arg === "--debug-payload") {
             options.debugPayload = true;
             continue;
         }
+
         if (arg === "--keep-names") {
             options.minifyPayload = false;
+            options.minifySpecified = true;
             continue;
         }
+
         if (arg === "--minify-payload") {
             options.minifyPayload = true;
+            options.minifySpecified = true;
             continue;
         }
+
         if (arg === "--debug-ui") {
             options.debugUi = true;
             continue;
         }
+
         if (arg === "--manual-payload") {
             // Do not embed the payload: send it over the TCP listener instead.
             // The payload is written to dist/persist/tcp-payload.js.
             options.manualPayload = true;
             continue;
         }
+
         if (["--core", "--template", "--decoder"].includes(arg)) {
             const value = args[++index];
-            if (!value) throw new Error(`Missing value for ${arg}`);
+
+            if (!value) {
+                throw new Error(`Missing value for ${arg}`);
+            }
+
             options[arg.slice(2) + "Path"] = path.resolve(value);
             continue;
         }
+
         throw new Error(`Unknown option: ${arg}`);
     }
-    if (options.debugPayload && options.minifyPayload)
+
+    if (options.debugPayload && !options.minifySpecified) {
+        options.minifyPayload = false;
+    }
+
+    if (options.debugPayload && options.minifyPayload) {
         throw new Error("Choose either --debug-payload or --minify-payload");
+    }
+
     return options;
 }
 

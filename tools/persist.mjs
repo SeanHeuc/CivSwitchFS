@@ -96,10 +96,14 @@ async function runPayload(host, port, body, cleanup = false) {
         }
     }
 
-    const failureLine = output.split(/\r?\n/).find(line =>
-        line.startsWith("Installation failed: ") ||
-        line.startsWith("Error in payload: ")
-    );
+    const failureLine = output.split(/\r?\n/).find(line => {
+        const text = line
+            .replace(/^(?:debug|info|stage|ok|err):/, "")
+            // oxlint-disable-next-line no-control-regex -- level control bytes
+            .replace(/^[\u000e-\u0012]:/, "");
+        return text.startsWith("Installation failed: ") ||
+            text.startsWith("Error in payload: ");
+    });
 
     if (failureLine) {
         throw new Error(failureLine);
@@ -164,7 +168,7 @@ async function install(host, port, bootstrapPath, templatePath) {
                                          true
     );
 
-    if (!finalOutput.split(/\r?\n/).includes(installed)) {
+    if (!finalOutput.includes(installed)) {
         console.log("No completion log reached the PC. Wait for " +
             `"${installed}" on the Switch before restarting.`
         );
@@ -254,6 +258,7 @@ if (process.argv[1] &&
             console.log("Building persistent image...");
             await buildPersistentImage({
                 debugPayload: options.debugPayload,
+                debugUi: process.env.CIV_DEBUG_UI === "1",
                 minifyPayload: options.minifyPayload
             });
         }

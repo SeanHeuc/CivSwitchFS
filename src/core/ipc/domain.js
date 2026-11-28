@@ -18,7 +18,9 @@
 // before the merge.
 function sendDomainCmdB(handle, targetObj, cmdId, buf, bAddr, bSize, inputFn, inputBytes) {
     inputBytes = inputBytes || 0;
-    for (var i = 0n; i < 0x200n; i += 8n) write64(buf + i, 0n);
+    for (var i = 0n; i < 0x200n; i += 8n) {
+        write64(buf + i, 0n);
+    }
     write32(buf, BigInt((4 | (1 << 24)) >>> 0));
     write32(buf + 4n, BigInt(12 + Math.ceil(inputBytes / 4)));
     var bLow  = Number(bAddr & 0xFFFFFFFFn);
@@ -31,11 +33,18 @@ function sendDomainCmdB(handle, targetObj, cmdId, buf, bAddr, bSize, inputFn, in
     write32(buf + 0x24n, BigInt(targetObj));
     write32(buf + 0x30n, 0x49434653n);
     write32(buf + 0x38n, BigInt(cmdId));
-    if (inputFn) inputFn(buf, 0x40);
+
+    if (inputFn) {
+        inputFn(buf, 0x40);
+    }
+
     var trc = sendIPC(handle, buf);
     var rspMagic = Number(read32(buf + 0x20n)) >>> 0;
-    if (rspMagic !== 0x4F434653)
+
+    if (rspMagic !== 0x4F434653) {
         return { ok: false, result: -1, transport: Number(trc) >>> 0, objCount: 0, data: 0x30 };
+    }
+
     return {
         ok: true,
         result: Number(read32(buf + 0x28n)) >>> 0,
@@ -48,20 +57,28 @@ function sendDomainCmdB(handle, targetObj, cmdId, buf, bAddr, bSize, inputFn, in
 function sendDomainCmd(handle, targetObj, cmdId, buf, inputFn, inputBytes) {
     inputBytes = inputBytes || 0;
     var sfciPayload = 16 + inputBytes;
-    for (var i = 0n; i < 0x200n; i += 8n) write64(buf + i, 0n);
+    for (var i = 0n; i < 0x200n; i += 8n) {
+        write64(buf + i, 0n);
+    }
     write32(buf, 4n);
     write32(buf + 4n, BigInt(12 + Math.ceil(inputBytes / 4)));
     write32(buf + 0x10n, BigInt(1 | (sfciPayload << 16)));
     write32(buf + 0x14n, BigInt(targetObj));
     write32(buf + 0x20n, 0x49434653n);
     write32(buf + 0x28n, BigInt(cmdId));
-    if (inputFn) inputFn();
+
+    if (inputFn) {
+        inputFn();
+    }
+
     var trc = sendIPC(handle, buf);
     var transport = Number(trc) >>> 0;
     var rspMagic = Number(read32(buf + 0x20n)) >>> 0;
+
     if (rspMagic !== 0x4F434653) {
         return { ok: false, result: -1, transport: transport, objCount: 0 };
     }
+
     var result = Number(read32(buf + 0x28n)) >>> 0;
     var objCount = Number(read32(buf + 0x10n)) >>> 0;
     return { ok: true, result: result, transport: transport, objCount: objCount };

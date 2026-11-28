@@ -1434,6 +1434,7 @@
 
                 let badConns = 0;
                 while (true) {
+                    let client_fd = -1n;
                     try {
                         // One line per listener lifetime, not per poll. This used
                         // to sit inside the poll loop and the transcript filled
@@ -1449,7 +1450,6 @@
                         // dropped by close(), losing the payload with no error
                         // on either side. Wait a real interval instead.
                         const acceptDeadline = Date.now() + ACCEPT_WAIT_MS;
-                        let client_fd = -1n;
                         while (Date.now() < acceptDeadline) {
                             write32(addrlen, 16);
                             client_fd = accept(sock_fd, sockaddr_in, addrlen);
@@ -1530,6 +1530,7 @@
                                   " of " + declared + " bytes"));
                             _log_socket_fd = null;
                             close(client_fd);
+                            client_fd = -1n;
                             badConns++;
                             if (badConns >= 3) break;
                             continue;
@@ -1556,6 +1557,7 @@
                                     "build has no decoder");
                                 _log_socket_fd = null;
                                 close(client_fd);
+                                client_fd = -1n;
                                 badConns++;
                                 if (badConns >= 3) break;
                                 continue;
@@ -1567,11 +1569,16 @@
                             await log("\u0012:unknown payload format: " + format);
                             _log_socket_fd = null;
                             close(client_fd);
+                            client_fd = -1n;
                             badConns++;
                             if (badConns >= 3) break;
                             continue;
                         }
 
+                        if (globalThis.__CIV_AUTOLOADER_UI__ &&
+                            typeof globalThis.__CIV_AUTOLOADER_UI__.reset === "function") {
+                            globalThis.__CIV_AUTOLOADER_UI__.reset();
+                        }
                         await log("\u0010:Executing payload...");
                         try {
                             try {
@@ -1584,9 +1591,15 @@
                         } finally {
                             _log_socket_fd = null;
                             close(client_fd);
+                            client_fd = -1n;
                         }
 
                     } catch (e) {
+                        if (client_fd !== -1n) {
+                            _log_socket_fd = null;
+                            try { close(client_fd); } catch (ignored) {}
+                            client_fd = -1n;
+                        }
                         await log("\u0012:ERROR in accept loop: " + e.message);
                         await log(e.stack);
                     }

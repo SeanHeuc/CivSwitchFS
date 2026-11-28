@@ -12,11 +12,13 @@ function applyCmifContext(pkt, ctx) {
     var first = Number(read32(pkt)) >>> 0;
     var second = Number(read32(pkt + 4n)) >>> 0;
     var at = 8;
+
     if (second >>> 31) {
         var special = Number(read32(pkt + 8n)) >>> 0;
         at += 4 + ((special & 1) ? 8 : 0);
         at += 4 * (((special >>> 1) & 15) + ((special >>> 5) & 15));
     }
+
     at += ((first >>> 16) & 15) * 8;
     at += (((first >>> 20) & 15) + ((first >>> 24) & 15) +
         ((first >>> 28) & 15)) * 12;
@@ -51,13 +53,27 @@ function createGateBlock() {
 
 // ── Worker step helpers ──────────────────────────────────────────
 // Each returns a call descriptor for buildRawFrame.
-function WAIT(addr)       { return { fn: F_WaitForAddress,  args: [addr, 0n, 1n, 5000000000n] }; }
-function SIGNAL(addr)     { return { fn: F_SignalToAddress,  args: [addr, 1n, 0n, 0x7FFFFFFFn] }; }
-function SLEEP(ns)        { return { fn: F_Sleep,            args: [BigInt(ns), 0n, 0n, 0n] }; }
-function TICK()           { return { fn: F_Tick,             args: [0n, 0n, 0n, 0n] }; }
-function SEND(pkt, handle){ return { fn: IPC_SEND_DISPATCHER,args: [BigInt(handle), pkt, 0x1000n, 0n] }; }
-function SETB(dst, val)   { return { fn: GADGET_MEMSET,      args: [dst, BigInt(val), 1n, 0n] }; }
-function MCPY(dst, src, len){ return { fn: GADGET_MEMCPY,    args: [dst, src, BigInt(len), 0n] }; }
+function WAIT(addr)       {
+    return { fn: F_WaitForAddress,  args: [addr, 0n, 1n, 5000000000n] };
+}
+function SIGNAL(addr)     {
+    return { fn: F_SignalToAddress,  args: [addr, 1n, 0n, 0x7FFFFFFFn] };
+}
+function SLEEP(ns)        {
+    return { fn: F_Sleep,            args: [BigInt(ns), 0n, 0n, 0n] };
+}
+function TICK()           {
+    return { fn: F_Tick,             args: [0n, 0n, 0n, 0n] };
+}
+function SEND(pkt, handle){
+    return { fn: IPC_SEND_DISPATCHER,args: [BigInt(handle), pkt, 0x1000n, 0n] };
+}
+function SETB(dst, val)   {
+    return { fn: GADGET_MEMSET,      args: [dst, BigInt(val), 1n, 0n] };
+}
+function MCPY(dst, src, len){
+    return { fn: GADGET_MEMCPY,    args: [dst, src, BigInt(len), 0n] };
+}
 
 // ── Frame argument slot ──────────────────────────────────────────
 // Compute the address of a specific argument within a ROP frame.
@@ -66,13 +82,25 @@ function frameArgSlot(frameAddr, count, stepIndex, argIndex) {
     var tables = 0x1000;
     var s = (Math.ceil((tables + count * 0x100) / 0x1000) * 0x1000) + 0x10000;
     var FSTEP = 0x140;
+
     if (argIndex === 0) {
-        if (stepIndex === 0) return frameAddr + 0x30n;
+        if (stepIndex === 0) {
+            return frameAddr + 0x30n;
+        }
+
         return frameAddr + BigInt(s + (stepIndex - 1) * FSTEP + 0xe8);
     }
+
     var sp = s + stepIndex * FSTEP;
-    if (argIndex === 1) return frameAddr + BigInt(sp + 0x10);
-    if (argIndex === 2) return frameAddr + BigInt(sp + 0x20);
+
+    if (argIndex === 1) {
+        return frameAddr + BigInt(sp + 0x10);
+    }
+
+    if (argIndex === 2) {
+        return frameAddr + BigInt(sp + 0x20);
+    }
+
     return frameAddr + BigInt(sp + 0x28);
 }
 
@@ -86,7 +114,9 @@ function frameArgSlot(frameAddr, count, stepIndex, argIndex) {
 // triggerBuf: address of the trigger's first slot buffer
 // sendIndices: array of 13 last-SEND step indices
 function buildWaveFrames(plans, packets, triggerBuf, sendIndices) {
-    var frames = plans.map(function(p) { return buildRawFrame(p); });
+    var frames = plans.map(function(p) {
+        return buildRawFrame(p);
+    });
 
     // Trigger frame (role 12): wire abort-guard copy-to-length patches.
     // Each abort-guard pair is MCPY(0n, flag, 4) followed by
@@ -101,7 +131,7 @@ function buildWaveFrames(plans, packets, triggerBuf, sendIndices) {
         if (triggerPlan[j].fn === GADGET_MEMCPY &&
             triggerPlan[j].args[0] === 0n) {
             write64(frameArgSlot(tf, tc, j, 0),
-                frameArgSlot(tf, tc, j + 1, 2));
+                    frameArgSlot(tf, tc, j + 1, 2));
         }
     }
 
@@ -140,19 +170,23 @@ function allocWorkerResources(count) {
 function resetWaveState(frames, backups, packets, pktBackups, gates, extra) {
     call_rop(GADGET_MEMSET, gates.block, 0n, BigInt(0x10000));
 
-    for (var k = 0; k < 13; k++)
+    for (var k = 0; k < 13; k++) {
         call_rop(GADGET_MEMCPY, packets[k], pktBackups[k], 0x1000n);
-
-    if (extra && extra.packets) {
-        for (var k = 0; k < extra.packets.length; k++)
-            call_rop(GADGET_MEMCPY, extra.packets[k].pkt, extra.packets[k].backup, 0x1000n);
     }
 
-    if (extra && extra.triggerBuf)
-        write8(extra.triggerBuf, BigInt(extra.triggerFirstByte || 0x2F));
+    if (extra && extra.packets) {
+        for (var k = 0; k < extra.packets.length; k++) {
+            call_rop(GADGET_MEMCPY, extra.packets[k].pkt, extra.packets[k].backup, 0x1000n);
+        }
+    }
 
-    for (var k = 0; k < 13; k++)
+    if (extra && extra.triggerBuf) {
+        write8(extra.triggerBuf, BigInt(extra.triggerFirstByte || 0x2F));
+    }
+
+    for (var k = 0; k < 13; k++) {
         call_rop(GADGET_MEMCPY, frames[k].frame, backups[k], BigInt(frames[k].size));
+    }
 }
 
 // ── Wave execution ───────────────────────────────────────────────
@@ -163,7 +197,7 @@ function resetWaveState(frames, backups, packets, pktBackups, gates, extra) {
 // kernel scheduler fires them deterministically on a single core.
 // Returns { created, pinned, started, done, joined, workerStateSafe, workers }
 function executeWave(frames, scheduling, resources, gates, sendIndices,
-    workerRoles) {
+                     workerRoles) {
 
     var pinCore = scheduling.core;
     var workerCount = workerRoles.length;
@@ -183,8 +217,8 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
         // cleanup, i.e. a hard reboot. Equal priorities round-robin, so no role
         // can be starved by the others.
         workers[role] = createRawWorker(frames[role].frame,
-            { priority: scheduling.priority, core: pinCore },
-            resources[role]);
+                                        { priority: scheduling.priority, core: pinCore },
+                                        resources[role]);
 
         if (workers[role].rc !== 0) {
             createFailed = true;
@@ -195,14 +229,18 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     var created = 0;
     for (var wi = 0; wi < workerCount; wi++) {
         if (workers[workerRoles[wi]] &&
-            workers[workerRoles[wi]].rc === 0) created++;
+            workers[workerRoles[wi]].rc === 0) {
+            created++;
+        }
     }
 
     if (created < workerCount) {
         for (var wi = 0; wi < workerCount; wi++) {
             var w = workers[workerRoles[wi]];
-            if (w && w.rc === 0 && w.handle)
+
+            if (w && w.rc === 0 && w.handle) {
                 closeRawThread(w.handle);
+            }
         }
 
         return {
@@ -213,9 +251,11 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     // Set a single-core affinity mask before any worker can run.
     var pinned = 0;
     for (var wi = 0; wi < workerCount; wi++) {
-        var pinRc = pinWorkerToCore(
-            workers[workerRoles[wi]].handle, pinCore);
-        if (pinRc === 0) pinned++;
+        var pinRc = pinWorkerToCore(workers[workerRoles[wi]].handle, pinCore);
+
+        if (pinRc === 0) {
+            pinned++;
+        }
     }
 
     if (pinned < workerCount) {
@@ -232,7 +272,9 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
 
     var started = 0;
     for (var wi = 0; wi < workerCount; wi++) {
-        if (startRawWorker(workers[workerRoles[wi]]) === 0) started++;
+        if (startRawWorker(workers[workerRoles[wi]]) === 0) {
+            started++;
+        }
     }
 
     if (started < workerCount) {
@@ -241,7 +283,10 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
         var safe = true;
         for (var wi = 0; wi < workerCount; wi++) {
             var role = workerRoles[wi];
-            if (!workers[role].handle) continue;
+
+            if (!workers[role].handle) {
+                continue;
+            }
 
             if (!workers[role].started) {
                 closeRawThread(workers[role].handle);
@@ -249,9 +294,13 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
             }
 
             var rc = waitRawThread(workers[role].handle, 5000000000n,
-                resources[role].waitBuf);
-            if (rc === 0) closeRawThread(workers[role].handle);
-            else safe = false;
+                                   resources[role].waitBuf);
+
+            if (rc === 0) {
+                closeRawThread(workers[role].handle);
+            } else {
+                safe = false;
+            }
         }
 
         return { created: created, pinned: pinned, started: started,
@@ -263,7 +312,7 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     // workers reach WAIT(masterGate) within microseconds. 2ms is plenty.
     call_rop(F_Sleep, 2000000n);
     var signalResult = call_rop(F_SignalToAddress,
-        gates.masterGate, 1n, 0n, 0x7FFFFFFFn);
+                                gates.masterGate, 1n, 0n, 0x7FFFFFFFn);
     var waveT0 = call_rop(F_Tick);
 
     // Poll for all active workers to finish their last SEND.
@@ -275,13 +324,19 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
 
             if (sendIndices[role] < 0 ||
                 readFrameResult(frames[role].frame,
-                    sendIndices[role]) !== FRAME_SENTINEL) {
+                                sendIndices[role]) !== FRAME_SENTINEL) {
                 done++;
             }
         }
 
-        if (done === workerCount) break;
-        if (call_rop(F_Tick) - waveT0 > 480000000n) break;
+        if (done === workerCount) {
+            break;
+        }
+
+        if (call_rop(F_Tick) - waveT0 > 480000000n) {
+            break;
+        }
+
         call_rop(F_Sleep, 200000n);
     }
 
@@ -291,7 +346,7 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     for (var wi = 0; wi < workerCount; wi++) {
         var role = workerRoles[wi];
         var rc = waitRawThread(workers[role].handle, 5000000000n,
-            resources[role].waitBuf);
+                               resources[role].waitBuf);
 
         if (rc === 0) {
             closeRawThread(workers[role].handle);
@@ -316,11 +371,17 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
 function collectSpans(frames, sendIndices, roleLabels) {
     var spans = [];
     for (var i = 0; i < sendIndices.length; i++) {
-        if (sendIndices[i] < 0) continue;
+        if (sendIndices[i] < 0) {
+            continue;
+        }
 
         var pre = readFrameResult(frames[i].frame, sendIndices[i] - 1);
         var post = readFrameResult(frames[i].frame, sendIndices[i] + 1);
-        if (pre === FRAME_SENTINEL || post === FRAME_SENTINEL) continue;
+
+        if (pre === FRAME_SENTINEL || post === FRAME_SENTINEL) {
+            continue;
+        }
+
         spans.push({ name: roleLabels[i], start: pre, end: post });
     }
     return spans;
@@ -328,8 +389,11 @@ function collectSpans(frames, sendIndices, roleLabels) {
 
 // Find a named span.
 function getSpan(spans, name) {
-    for (var i = 0; i < spans.length; i++)
-        if (spans[i].name === name) return spans[i];
+    for (var i = 0; i < spans.length; i++) {
+        if (spans[i].name === name) {
+            return spans[i];
+        }
+    }
     return null;
 }
 
@@ -340,19 +404,27 @@ function getSpan(spans, name) {
 //
 // Returns { shapeCount, shapeMissing[], pendingDuring[], receiveMarginUs }
 function qualifyOverlap(spans, trigSpan, overlapRoles, throughRoles, heldRoles) {
-    if (!trigSpan) return { shapeCount: 0, shapeMissing: [], pendingDuring: [],
-        receiveMarginUs: null };
+    if (!trigSpan) {
+        return { shapeCount: 0, shapeMissing: [], pendingDuring: [],
+            receiveMarginUs: null };
+    }
 
     var pendingDuring = [];
     for (var i = 0; i < spans.length; i++) {
         var s = spans[i];
-        if (s.name !== "trigger" && s.start <= trigSpan.start && s.end >= trigSpan.end)
+
+        if (s.name !== "trigger" && s.start <= trigSpan.start && s.end >= trigSpan.end) {
             pendingDuring.push(s.name);
+        }
     }
 
     var shapeMissing = overlapRoles.filter(function(name) {
         var span = getSpan(spans, name);
-        if (!span || !(span.start < trigSpan.start)) return true;
+
+        if (!span || !(span.start < trigSpan.start)) {
+            return true;
+        }
+
         return throughRoles.indexOf(name) >= 0
             ? !(trigSpan.end < span.end)
             : !(trigSpan.start < span.end);
@@ -375,7 +447,9 @@ function qualifyOverlap(spans, trigSpan, overlapRoles, throughRoles, heldRoles) 
 function findLastSendIndex(plan) {
     var last = -1;
     for (var k = 0; k < plan.length; k++) {
-        if (plan[k].fn === IPC_SEND_DISPATCHER) last = k;
+        if (plan[k].fn === IPC_SEND_DISPATCHER) {
+            last = k;
+        }
     }
     return last;
 }
@@ -383,15 +457,19 @@ function findLastSendIndex(plan) {
 // Find the index of the SEND step for a specific packet.
 function findSendForPacket(plan, packet) {
     for (var k = 0; k < plan.length; k++) {
-        if (plan[k].fn === IPC_SEND_DISPATCHER && plan[k].args[1] === packet)
+        if (plan[k].fn === IPC_SEND_DISPATCHER && plan[k].args[1] === packet) {
             return k;
+        }
     }
     return -1;
 }
 
 // Read a role's send transport code (0 = success, or error).
 function roleSendCode(frames, role, sendIndex) {
-    if (sendIndex < 0) return null;
+    if (sendIndex < 0) {
+        return null;
+    }
+
     var value = readFrameResult(frames[role].frame, sendIndex);
     return value === FRAME_SENTINEL ? null : (Number(value) >>> 0);
 }

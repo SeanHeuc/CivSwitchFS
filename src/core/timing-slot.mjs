@@ -65,8 +65,9 @@ function crc32(bytes, length) {
     let crc = 0xffffffff;
     for (let i = 0; i < length; i++) {
         crc ^= bytes[i];
-        for (let bit = 0; bit < 8; bit++)
+        for (let bit = 0; bit < 8; bit++) {
             crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+        }
     }
     return (crc ^ 0xffffffff) >>> 0;
 }
@@ -80,47 +81,85 @@ export function encodeSlotHex(roleDelays, guardDelays, wins) {
     bytes[1] = 0x4c; // 'L'
     bytes[2] = 0x43; // 'C'
     bytes[3] = 0x31; // '1'
-    for (let i = 0; i < 10; i++)
+    for (let i = 0; i < 10; i++) {
         view.setUint32(4 + i * 4, roleDelays[i] >>> 0, true);
-    for (let i = 0; i < 2; i++)
+    }
+    for (let i = 0; i < 2; i++) {
         view.setUint32(44 + i * 4, guardDelays[i] >>> 0, true);
+    }
     view.setUint32(52, wins >>> 0, true);
     view.setUint32(56, crc32(bytes, 56), true);
     let hex = "";
-    for (let i = 0; i < bytes.length; i++)
+    for (let i = 0; i < bytes.length; i++) {
         hex += ("0" + bytes[i].toString(16)).slice(-2);
+    }
     return hex;
 }
 
 function validDelays(values, base) {
-    if (!Array.isArray(values) || values.length !== base.length) return false;
+    if (!Array.isArray(values) || values.length !== base.length) {
+        return false;
+    }
+
     for (let i = 0; i < values.length; i++) {
-        if (!Number.isSafeInteger(values[i]) || values[i] < 0) return false;
-        if (Math.abs(values[i] - base[i]) > MAX_DRIFT_NS) return false;
-        if (i > 0 && values[i] - values[i - 1] < MIN_GAP_NS) return false;
+        if (!Number.isSafeInteger(values[i]) || values[i] < 0) {
+            return false;
+        }
+
+        if (Math.abs(values[i] - base[i]) > MAX_DRIFT_NS) {
+            return false;
+        }
+
+        if (i > 0 && values[i] - values[i - 1] < MIN_GAP_NS) {
+            return false;
+        }
     }
     return true;
 }
 
 export function decodeSlotHex(hex) {
     if (typeof hex !== "string" || hex.length !== SLOT_HEX_LEN ||
-        !/^[0-9a-f]+$/.test(hex)) return null;
+        !/^[0-9a-f]+$/.test(hex)) {
+        return null;
+    }
+
     const bytes = new Uint8Array(60);
-    for (let i = 0; i < 60; i++)
+    for (let i = 0; i < 60; i++) {
         bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+
     if (bytes[0] !== 0x41 || bytes[1] !== 0x4c ||
-        bytes[2] !== 0x43 || bytes[3] !== 0x31) return null;
+        bytes[2] !== 0x43 || bytes[3] !== 0x31) {
+        return null;
+    }
+
     const view = new DataView(bytes.buffer);
-    if (view.getUint32(56, true) !== crc32(bytes, 56)) return null;
+
+    if (view.getUint32(56, true) !== crc32(bytes, 56)) {
+        return null;
+    }
+
     const roleDelays = [];
-    for (let i = 0; i < 10; i++) roleDelays.push(view.getUint32(4 + i * 4, true));
+    for (let i = 0; i < 10; i++) {
+        roleDelays.push(view.getUint32(4 + i * 4, true));
+    }
     const guardDelays = [];
-    for (let i = 0; i < 2; i++) guardDelays.push(view.getUint32(44 + i * 4, true));
+    for (let i = 0; i < 2; i++) {
+        guardDelays.push(view.getUint32(44 + i * 4, true));
+    }
     const wins = view.getUint32(52, true);
-    if (wins < 1) return null;
+
+    if (wins < 1) {
+        return null;
+    }
+
     const base = baselines();
+
     if (!validDelays(roleDelays, base.roleDelays) ||
-        !validDelays(guardDelays, base.guardDelays)) return null;
+        !validDelays(guardDelays, base.guardDelays)) {
+        return null;
+    }
+
     return {roleDelays, guardDelays, wins};
 }
 
@@ -129,12 +168,19 @@ export function findSlotSegment(bytes) {
     for (let i = 0; i + marker.length + SLOT_HEX_LEN <= bytes.length; i++) {
         let match = true;
         for (let j = 0; j < marker.length; j++) {
-            if (bytes[i + j] !== marker.charCodeAt(j)) { match = false; break; }
+            if (bytes[i + j] !== marker.charCodeAt(j)) {
+                match = false; break;
+            }
         }
-        if (!match) continue;
+
+        if (!match) {
+            continue;
+        }
+
         let hex = "";
-        for (let j = 0; j < SLOT_HEX_LEN; j++)
+        for (let j = 0; j < SLOT_HEX_LEN; j++) {
             hex += String.fromCharCode(bytes[i + marker.length + j]);
+        }
         return {offset: i + marker.length, hex};
     }
     return null;
@@ -165,20 +211,30 @@ function fileRead(file, offset, size) {
     write64(packet + 0x40n, BigInt(size));
     sendIPC(file, packet);
     const reply = cmifReply(packet);
-    if (reply.result) throw new Error("IFile read @" + offset + " result=0x" +
+
+    if (reply.result) {
+        throw new Error("IFile read @" + offset + " result=0x" +
         Number(reply.result).toString(16));
+    }
+
     const count = Number(read64(packet + BigInt(reply.data)));
-    if (!Number.isSafeInteger(count) || count < 0 || count > size)
+
+    if (!Number.isSafeInteger(count) || count < 0 || count > size) {
         throw new Error("IFile read count invalid");
+    }
+
     const bytes = [];
-    for (let i = 0; i < count; i++) bytes.push(Number(read8(data + BigInt(i))));
+    for (let i = 0; i < count; i++) {
+        bytes.push(Number(read8(data + BigInt(i))));
+    }
     return bytes;
 }
 
 function fileWrite(file, offset, part) {
     const data = allocPage(part.length + 0x1000);
-    for (let i = 0; i < part.length; i++)
+    for (let i = 0; i < part.length; i++) {
         write8(data + BigInt(i), BigInt(part[i]));
+    }
     const packet = allocPage(0x2000);
     prepPacket(packet, (4 | (1 << 20)) >>> 0, 0x0E, []);
     write32(packet + 8n, BigInt(part.length));
@@ -197,25 +253,42 @@ function fileWrite(file, offset, part) {
 
 function openSaveMount() {
     const mount = getMountHandle("save");
-    if (!mount) return null;
+
+    if (!mount) {
+        return null;
+    }
+
     const handle = cloneObject(mount.handle, mount.objId);
     return handle || null;
 }
 
 function readSaveBytes(fs) {
     const file = ipcOpenFile(fs, SAVE_PATH, 1);
-    if (!file) throw new Error("OpenFile " + SAVE_PATH + " failed");
+
+    if (!file) {
+        throw new Error("OpenFile " + SAVE_PATH + " failed");
+    }
+
     try {
         const cmd = simpleCmd(file, 4);
-        if (cmd.reply.result) throw new Error("GetSize result=0x" +
+
+        if (cmd.reply.result) {
+            throw new Error("GetSize result=0x" +
             Number(cmd.reply.result).toString(16));
+        }
+
         const size = Number(read64(cmd.packet + BigInt(cmd.reply.data)));
-        if (!Number.isSafeInteger(size) || size <= 0 || size > 8 * 1024 * 1024)
+
+        if (!Number.isSafeInteger(size) || size <= 0 || size > 8 * 1024 * 1024) {
             throw new Error("save size invalid");
+        }
+
         const bytes = [];
         for (let off = 0; off < size; off += 0x8000) {
             const part = fileRead(file, off, Math.min(0x8000, size - off));
-            for (const b of part) bytes.push(b);
+            for (const b of part) {
+                bytes.push(b);
+            }
         }
         return bytes;
     } finally {
@@ -228,11 +301,23 @@ export async function loadRecordedSchedule() {
     let fs = null;
     try {
         fs = openSaveMount();
-        if (!fs) return null;
+
+        if (!fs) {
+            return null;
+        }
+
         const seg = findSlotSegment(readSaveBytes(fs));
-        if (!seg) return null;
+
+        if (!seg) {
+            return null;
+        }
+
         const rec = decodeSlotHex(seg.hex);
-        if (!rec) return null;
+
+        if (!rec) {
+            return null;
+        }
+
         const base = baselines();
         return {
             wins: rec.wins,
@@ -246,7 +331,11 @@ export async function loadRecordedSchedule() {
     } catch (ignored) {
         return null;
     } finally {
-        if (fs) { try { closeHandle(fs); } catch (ignored) {} }
+        if (fs) {
+            try {
+                closeHandle(fs);
+            } catch (ignored) {}
+        }
     }
 }
 
@@ -258,33 +347,60 @@ export async function storeRecordedSchedule(schedule) {
     let fs = null;
     try {
         if (!schedule || !validDelays(schedule.roleDelays, baselines().roleDelays) ||
-            !validDelays(schedule.guardDelays, baselines().guardDelays))
+            !validDelays(schedule.guardDelays, baselines().guardDelays)) {
             return false;
+        }
+
         fs = openSaveMount();
-        if (!fs) return false;
+
+        if (!fs) {
+            return false;
+        }
+
         const before = readSaveBytes(fs);
         const seg = findSlotSegment(before);
-        if (!seg) return false;
+
+        if (!seg) {
+            return false;
+        }
+
         const prev = decodeSlotHex(seg.hex);
         const hex = encodeSlotHex(schedule.roleDelays, schedule.guardDelays,
-            (prev ? prev.wins : 0) + 1);
+                                  (prev ? prev.wins : 0) + 1);
         const data = [];
-        for (let i = 0; i < hex.length; i++) data.push(hex.charCodeAt(i));
+        for (let i = 0; i < hex.length; i++) {
+            data.push(hex.charCodeAt(i));
+        }
         const file = ipcOpenFile(fs, SAVE_PATH, 3);
-        if (!file) return false;
+
+        if (!file) {
+            return false;
+        }
+
         let result;
         try {
             result = fileWrite(file, seg.offset, data);
         } finally {
             closeHandle(file);
         }
-        if (result !== 0) return false;
-        if (ipcCommit(fs) !== 0) return false;
+
+        if (result !== 0) {
+            return false;
+        }
+
+        if (ipcCommit(fs) !== 0) {
+            return false;
+        }
+
         const back = findSlotSegment(readSaveBytes(fs));
         return !!back && back.hex === hex && !!decodeSlotHex(back.hex);
     } catch (ignored) {
         return false;
     } finally {
-        if (fs) { try { closeHandle(fs); } catch (ignored) {} }
+        if (fs) {
+            try {
+                closeHandle(fs);
+            } catch (ignored) {}
+        }
     }
 }

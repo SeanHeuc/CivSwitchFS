@@ -22,7 +22,11 @@ const CONFIG = {
 
 export async function run(input) {
     const dev = CONFIG.devMode || globalThis.__CIVSWITCH_DEV__ === true;
-    if (dev) globalThis.__AUTOLOADER_DEV__ = true;
+
+    if (dev) {
+        globalThis.__AUTOLOADER_DEV__ = true;
+    }
+
     // Stage 1: CFS (FS elevation, gate and PM/FS handles).
     const fs = await runFs(input);
     // FS success is the milestone the timing record exists for: store the
@@ -31,6 +35,7 @@ export async function run(input) {
     // From yyoossk/CivSwitchFS (51b7453).
     try {
         const winSchedule = globalThis.__AUTOLOADER_WIN_SCHEDULE;
+
         if (winSchedule) {
             const stored = await storeRecordedSchedule(winSchedule);
             await emitInfo(stored
@@ -50,6 +55,7 @@ export async function run(input) {
         await emitError("AUTOLOADER: kaiHEN prepare failed: " +
             (error && error.message ? error.message : error));
     }
+
     if (prepared && CONFIG.modules.includes("kaihen") &&
         CONFIG.kaihenAuto && !dev) {
         try {
@@ -63,6 +69,7 @@ export async function run(input) {
     } else if (dev) {
         await emitInfo("AUTOLOADER: dev mode; kaiHEN boot skipped");
     }
+
     // This function is the promotion payload's `onElevated` callback, which
     // runs at Phase 6 -- before the payload restores or retains the promoted
     // PID fields.  promotion.mjs requires a handoff verdict from it:
@@ -79,13 +86,11 @@ export async function run(input) {
     // "kaiHEN installation complete" and upstream's "You just Civ Sevened
     // your machine" never appeared in the same run.
     //
-    // So: report the handoff and return.  The bridge that keeps the session
+    // So: report the handoff and return. The bridge that keeps the session
     // alive for the game/RO frontend must NOT run here -- it never returns,
     // and holding Phase 6 open is exactly what broke the retry accounting.
-    // core.js starts it once the payload has finished (see startBridge).
     const handoff = {completed: true, safeToRestore: true, fs};
     await fs.stage("AUTOLOADER: handoff completed=true safeToRestore=true");
     globalThis.__AUTOLOADER_HANDOFF__ = handoff;
-    globalThis.__AUTOLOADER_BRIDGE__ = () => fs.keepAlive(kaihen.commands());
     return handoff;
 }

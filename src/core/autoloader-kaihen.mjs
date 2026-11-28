@@ -26,11 +26,16 @@ const TRYWAIT_ADAPTER = [0x927df000, 0x58000070, 0xd61f0200, 0xd503201f];
 const TRYWAIT_ADAPTER_SIZE = 0x18;
 
 function makeBootstrapNro(text, tryWait) {
-    if (text.length > NRO_TEXT_LIMIT)
+    if (text.length > NRO_TEXT_LIMIT) {
         throw new Error("bootstrap exceeds the NRO text segment: " + text.length);
+    }
+
     const adapterOffset = (text.length + 15) & ~15;
-    if (adapterOffset + TRYWAIT_ADAPTER_SIZE > 0x10000)
+
+    if (adapterOffset + TRYWAIT_ADAPTER_SIZE > 0x10000) {
         throw new Error("bootstrap + trywait adapter exceeds the text segment");
+    }
+
     const image = new Uint8Array(NRO_SIZE);
     image[0x10] = 0x4e; image[0x11] = 0x52; image[0x12] = 0x4f; image[0x13] = 0x30;
     writeU32(image, 0x18, NRO_SIZE);
@@ -42,11 +47,13 @@ function makeBootstrapNro(text, tryWait) {
     writeU32(image, 0x38, 0x1000);
     image.set(text, 0x80);
     const at = 0x80 + adapterOffset;
-    for (let i = 0; i < TRYWAIT_ADAPTER.length; i++)
+    for (let i = 0; i < TRYWAIT_ADAPTER.length; i++) {
         writeU32(image, at + i * 4, TRYWAIT_ADAPTER[i]);
+    }
     const target = BigInt(tryWait);
-    for (let i = 0; i < 8; i++)
+    for (let i = 0; i < 8; i++) {
         image[at + 16 + i] = Number((target >> BigInt(i * 8)) & 0xffn);
+    }
     return {image, adapterOffset};
 }
 
@@ -55,7 +62,7 @@ async function ldrCommand(fs, handle, command, values, copies = []) {
     const packet = fs.allocPage(0x2000);
     fs.write32(packet, 4n);
     fs.write32(packet + 4n,
-        BigInt((0x80000000 | Math.ceil((32 + words) / 4)) >>> 0));
+               BigInt((0x80000000 | Math.ceil((32 + words) / 4)) >>> 0));
     fs.write32(packet + 8n, BigInt(1 | (copies.length << 1)));
     fs.write32(packet + 12n, 0n);
     fs.write32(packet + 16n, 0n);
@@ -73,34 +80,46 @@ async function ldrCommand(fs, handle, command, values, copies = []) {
     // and the server skips it. Writing args at at+16 made RO read
     // source=nro_size and fail checkHeapRange with 0x80216.
     fs.write64(packet + BigInt(at + 16), 0n);
-    for (let i = 0; i < values.length; i++)
+    for (let i = 0; i < values.length; i++) {
         fs.write64(packet + BigInt(at + 24 + i * 8), BigInt(values[i]));
+    }
     const transport = await fs.sendIpcSync(handle, packet, 10000);
     const reply = fs.cmifReply(packet);
     return {packet, transport, reply};
 }
 
 async function openLdrRo(fs) {
-    if (globalThis.__AUTOLOADER_LDRRO_HANDLE)
+    if (globalThis.__AUTOLOADER_LDRRO_HANDLE) {
         return globalThis.__AUTOLOADER_LDRRO_HANDLE;
+    }
+
     // Match start-hen.cjs: open ldr:ro in the application's SM context.
     // The fs-exported SM is the RO-launch context; using it here installs the
     // bootstrap in the wrong Loader context for later game mounts.
     const handle = fs.openAppService("ldr:ro");
-    if (!handle) throw new Error("app ldr:ro unavailable");
+
+    if (!handle) {
+        throw new Error("app ldr:ro unavailable");
+    }
+
     const init = await ldrCommand(fs, handle, 4, [], [0xffff8001]);
-    if (init.transport || init.reply.result)
+
+    if (init.transport || init.reply.result) {
         throw new Error("ldr:ro Initialize transport=0x" +
             init.transport.toString(16) + " result=0x" +
             Number(init.reply.result).toString(16));
+    }
+
     globalThis.__AUTOLOADER_LDRRO_HANDLE = handle;
     await fs.stage("LDRRO: initialized handle=0x" + handle.toString(16));
     return handle;
 }
 
 export async function readHenFiles(fs) {
-    if (globalThis.__AUTOLOADER_HEN_FILES)
+    if (globalThis.__AUTOLOADER_HEN_FILES) {
         return globalThis.__AUTOLOADER_HEN_FILES;
+    }
+
     const sd = await fs.openSdCard(fs.input.domainSession);
     try {
         // prepareKaihen() fills this cache for the normal flow. Fill it here
@@ -135,10 +154,14 @@ export async function mapBootstrap(fs, files) {
         " attr=" + heapInfo.attributes + " ipc=" + heapInfo.ipc +
         " dev=" + heapInfo.device);
     const source = suitable(sdkInfo) ? sdkSource : heapSource;
-    if (!suitable(sdkInfo) && !suitable(heapInfo))
-        await fs.stage("HEN: no heap source passed the type check");
-    for (let i = 0; i < PAGE; i += 4)
+
+    if (!suitable(sdkInfo) && !suitable(heapInfo)) {
+        throw new Error("HEN: no heap source passed the type check");
+    }
+
+    for (let i = 0; i < PAGE; i += 4) {
         fs.write32(source + BigInt(NRO_SIZE + i), 0n);
+    }
     for (let i = 0; i < image.length; i += 4) {
         const word = (image[i] | (image[i + 1] << 8) |
             (image[i + 2] << 16) | (image[i + 3] << 24)) >>> 0;
@@ -149,11 +172,14 @@ export async function mapBootstrap(fs, files) {
         " bss=0x" + bss.toString(16) + " size=0x" + NRO_SIZE.toString(16));
     const handle = await openLdrRo(fs);
     const mapped = await ldrCommand(fs, handle, 0,
-        [source, NRO_SIZE, bss, PAGE], []);
-    if (mapped.transport || mapped.reply.result)
+                                    [source, NRO_SIZE, bss, PAGE], []);
+
+    if (mapped.transport || mapped.reply.result) {
         throw new Error("ldr:ro MapNro transport=0x" +
             mapped.transport.toString(16) + " result=0x" +
             Number(mapped.reply.result).toString(16));
+    }
+
     const destination = Number(fs.read64(mapped.packet +
         BigInt(mapped.reply.data)));
     await fs.stage("HEN: bootstrap mapped destination=0x" +
@@ -195,8 +221,11 @@ export async function buildBootstrapArgs(fs, mapped) {
     const sm = fs.services.exportedSm;
     const shell = fs.services.shell;
     const monitor = fs.services.dmnt;
-    if (!donor || !sm || !shell || !monitor || !notifier)
+
+    if (!donor || !sm || !shell || !monitor || !notifier) {
         throw new Error("missing FS/PM/notifier state for the bootstrap");
+    }
+
     // The bootstrap's fs_root_session is fsp-srv (IFileSystemProxy):
     // SdReader/SdWriter dispatch OpenSdCardFileSystem (18) and
     // NativePackage dispatches OpenFileSystemWithId (10) on it.  Switch 2
@@ -208,8 +237,11 @@ export async function buildBootstrapArgs(fs, mapped) {
         ? {handle: fs.services.fsProc}
         : await fs.services.exportHandle(0xffff8001);
     const serverCopy = await fs.services.serverCopy(gate.row.receive);
-    if (!fsProcess || !fsProcess.handle || !serverCopy || !serverCopy.handle)
+
+    if (!fsProcess || !fsProcess.handle || !serverCopy || !serverCopy.handle) {
         throw new Error("could not export the FS/server handles");
+    }
+
     const args = fs.allocPage(0x1000);
     const w32 = (o, v) => fs.write32(args + BigInt(o), BigInt(v));
     const w64 = (o, v) => fs.write64(args + BigInt(o), BigInt(v));
@@ -221,17 +253,23 @@ export async function buildBootstrapArgs(fs, mapped) {
     w64(40, gate.targetDomain);
     w64(48, gate.row.metadata);
     w64(56, gate.row.request);
-    for (let i = 0; i < 7; i++) w64(64 + i * 8, gate.waiters[i] || 0);
+    for (let i = 0; i < 7; i++) {
+        w64(64 + i * 8, gate.waiters[i] || 0);
+    }
     // BootstrapInput.workers[7] are the FS API worker threads that the
     // native LoaderGate cancels while parking. They live in FS, and this
     // process only holds exported copies, so export each FS handle first.
     const workers = [];
+
     if (gate.fsWorkers && gate.fsWorkers.length === 7) {
         for (const worker of gate.fsWorkers) {
             const copy = await fs.services.exportHandle(worker.handle);
-            if (!copy || !copy.handle)
+
+            if (!copy || !copy.handle) {
                 throw new Error("could not export FS API worker 0x" +
                     worker.handle.toString(16));
+            }
+
             workers.push(copy.handle);
         }
     } else {
@@ -239,10 +277,12 @@ export async function buildBootstrapArgs(fs, mapped) {
             (gate.fsWorkers ? gate.fsWorkers.length : 0) + "); ring=" +
             (gate.ringSizes || []).join(","));
     }
+
     await fs.stage("HEN: workers=" + workers.length +
         " fs=" + gate.fsWorkers.map(w => w.size.toString(16)).join("/"));
-    for (let i = 0; i < 7; i++)
+    for (let i = 0; i < 7; i++) {
         w32(120 + i * 4, workers[i] || 0);
+    }
     w32(148, gate.row.receive);
     w32(152, gate.row.wait);
     w32(156, notifier.handle);
@@ -283,16 +323,19 @@ export async function startBootstrap(fs, mapped, built) {
     const threadOut = fs.allocPage(0x20);
     fs.write64(threadOut, 0n);
     const create = Number(fs.call_rop(fs.sdkBase() + 0x142180n,
-        threadOut, 0n, BigInt(mapped.destination + 0x80), built.args)) >>> 0;
+                                      threadOut, 0n, BigInt(mapped.destination + 0x80), built.args)) >>> 0;
     const thread = Number(fs.read64(threadOut));
     await fs.stage("HEN: pthread_create result=0x" + create.toString(16) +
         " thread=0x" + thread.toString(16));
-    if (create || !thread)
+
+    if (create || !thread) {
         throw new Error("pthread_create failed 0x" + create.toString(16));
+    }
+
     const resultOut = fs.allocPage(0x20);
     fs.write64(resultOut, 0n);
     const join = Number(fs.call_rop(fs.sdkBase() + 0x142480n,
-        BigInt(thread), resultOut, 0n)) >>> 0;
+                                    BigInt(thread), resultOut, 0n)) >>> 0;
     const operation = Number(fs.read32(built.args + 408n));
     const result = Number(fs.read32(built.args + 412n));
     const pid = fs.read64(built.args + 416n);
@@ -303,9 +346,12 @@ export async function startBootstrap(fs, mapped, built) {
         " pid=" + pid.toString() + " gate=0x" +
         gateRestore.toString(16) + " channel=0x" +
         channelRestore.toString(16));
-    if (join || result)
+
+    if (join || result) {
         throw new Error("bootstrap failed op=" + operation +
             " result=0x" + result.toString(16));
+    }
+
     // BootstrapResult.process_id is 64-bit; report it as a string so
     // JSON.stringify in the henboot command cannot throw on a BigInt.
     return {operation, result, pid: pid.toString()};
@@ -338,6 +384,7 @@ export async function bootKaihen(fs) {
 
     await fs.pmCommand("start", pid);
     await fs.waitMs(2500);
+
     if (original) {
         await fs.pmCommand("terminate", original);
         await fs.waitMs(2500);
@@ -376,8 +423,10 @@ export function createKaihen(fs) {
                 }
             },
             henboot: async () => {
-                if (globalThis.__AUTOLOADER_HEN_STARTED)
+                if (globalThis.__AUTOLOADER_HEN_STARTED) {
                     return "ERR henboot already attempted";
+                }
+
                 globalThis.__AUTOLOADER_HEN_STARTED = true;
                 try {
                     const result = await henBoot(fs);

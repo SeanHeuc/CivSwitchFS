@@ -69,7 +69,10 @@ var ipcWedged = false;
 var ipcSendScheduling = null;
 
 function sendIPC(handle, buf) {
-    if (ipcWedged) return IPC_SEND_FAILED;
+    if (ipcWedged) {
+        return IPC_SEND_FAILED;
+    }
+
     if (typeof buildRawFrame !== "function" ||
         typeof createRawWorker !== "function" ||
         typeof startRawWorker !== "function" ||
@@ -77,12 +80,16 @@ function sendIPC(handle, buf) {
         typeof closeRawThread !== "function" ||
         typeof borrowThreadScheduling !== "function" ||
         typeof launchRawWorker !== "function" ||
-        typeof FRAME_RESULT === "undefined")
+        typeof FRAME_RESULT === "undefined") {
         return call_rop(IPC_SEND_DISPATCHER, BigInt(handle), buf, 0x1000n);
+    }
+
     if (!ipcSendScheduling) {
         ipcSendScheduling = borrowThreadScheduling();
-        if (!ipcSendScheduling)
+
+        if (!ipcSendScheduling) {
             return call_rop(IPC_SEND_DISPATCHER, BigInt(handle), buf, 0x1000n);
+        }
     }
 
     var built;
@@ -92,20 +99,30 @@ function sendIPC(handle, buf) {
     } catch (error) {
         return call_rop(IPC_SEND_DISPATCHER, BigInt(handle), buf, 0x1000n);
     }
-    if (!built || !built.frame)
+
+    if (!built || !built.frame) {
         return call_rop(IPC_SEND_DISPATCHER, BigInt(handle), buf, 0x1000n);
+    }
 
     var worker = createRawWorker(built.frame, ipcSendScheduling, null);
-    if (!worker || worker.rc !== 0 || !worker.handle)
+
+    if (!worker || worker.rc !== 0 || !worker.handle) {
         return call_rop(IPC_SEND_DISPATCHER, BigInt(handle), buf, 0x1000n);
+    }
+
     if (startRawWorker(worker) !== 0) {
-        try { closeRawThread(worker.handle); } catch (ignored) {}
+        try {
+            closeRawThread(worker.handle);
+        } catch (ignored) {}
         return call_rop(IPC_SEND_DISPATCHER, BigInt(handle), buf, 0x1000n);
     }
 
     var rc = waitRawThread(worker.handle, IPC_SEND_TIMEOUT_NS, null);
+
     if (rc === 0) {
-        try { closeRawThread(worker.handle); } catch (ignored) {}
+        try {
+            closeRawThread(worker.handle);
+        } catch (ignored) {}
         var result = read64(built.frame + BigInt(FRAME_RESULT));
         return result === FRAME_SENTINEL ? IPC_SEND_FAILED
             : Number(result) >>> 0;
@@ -117,7 +134,9 @@ function sendIPC(handle, buf) {
     // blocked worker.
     ipcWedged = true;
     globalThis.__IPC_WEDGED = true;
-    for (var i = 0n; i < 0x20n; i += 8n) write64(buf + i, 0n);
+    for (var i = 0n; i < 0x20n; i += 8n) {
+        write64(buf + i, 0n);
+    }
     write32(buf + 24n, 0xFFFFFFFFn);
     return IPC_SEND_FAILED;
 }
