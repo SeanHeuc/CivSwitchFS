@@ -57,6 +57,7 @@
         "TICK": "writable",
         "WAIT": "writable",
         "__CIV_BUILD_PROFILE__": "writable",
+        "__CIV_DEBUG_UI__": "writable",
         "_frameAlignPage": "writable",
         "_frameGetArg": "writable",
         "activeAllocationTracker": "writable",

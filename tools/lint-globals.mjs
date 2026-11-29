@@ -26,6 +26,7 @@ const NATIVE_GLOBALS = [
     "SOCK_DGRAM",
     "Sound",
     "__CIV_BUILD_PROFILE__",
+    "__CIV_DEBUG_UI__",
     "bind",
     "connect",
     "free",

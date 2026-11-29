@@ -97,6 +97,13 @@ const RETRY_PAUSE_MS = 100;
 const SCRATCH_DIR = "/hole";
 const NOT_FOUND = 0x202;
 
+// The persist payload is a separate JS context from the chat payload. Set the
+// shared debug flag here too, so --debug-ui reaches the stage-two stage() and
+// UI filters instead of only the stage-one payload.
+if (typeof __CIV_DEBUG_UI__ !== "undefined" && __CIV_DEBUG_UI__ === true) {
+    globalThis.__AUTOLOADER_DEBUG__ = true;
+}
+
 // ---------------------------------------------------------------------------
 // Entry point (bounded retry loop)
 // ---------------------------------------------------------------------------
