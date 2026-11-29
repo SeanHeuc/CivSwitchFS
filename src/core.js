@@ -557,7 +557,7 @@ async function runTrackedAttempt(usePreReservation = false,
         // fspSrv and the candidate storage are the retained endpoint that
         // kaiHEN consumes; they are never cleanup targets on this path.
         await log(temporarySafetyVerified
-            ? "Cleaning up finished."
+            ? "Clean up done."
             : "Cleaning up incomplete: " + cleanupReason);
     } else if (attemptState.pidPromotionVerified) {
         const cleanupComplete = attemptState.cleanupVerified &&
