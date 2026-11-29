@@ -537,8 +537,13 @@ async function runTrackedAttempt(usePreReservation = false,
         // Scratch/commit safety is what matters here. A temporary handle
         // close failure is a process-local leak, not a dirty cache or a
         // failed /hole cleanup; keep it in the verbose log.
-        const temporarySafetyVerified = attemptState.lightCleanupVerified &&
-            attemptState.holeAbsentVerified && trackingEnded;
+        // The primary cleanup may have run on the dead save session after
+        // kaiHEN boot. The fallback uses the reserved temporary handle and is
+        // authoritative when it verified /hole absent.
+        const temporarySafetyVerified = attemptState.holeAbsentVerified &&
+            (attemptState.lightCleanupVerified ||
+                attemptState.holeCleanupVerified) &&
+            trackingEnded;
         const cleanupReason = temporarySafetyVerified ? "" : [
             !attemptState.lightCleanupVerified
                 ? (attemptState.lightCleanup
