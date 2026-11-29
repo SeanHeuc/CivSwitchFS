@@ -1456,6 +1456,8 @@ async function runPayload(attemptState, runControl = null,
                 temporaryHandle: 0,
                 triggerHandle: handles.triggerHandle,
                 workerStateSafe: promotion.workerStateSafe,
+                scratchAlreadyCleaned:
+                    globalThis.__AUTOLOADER_SCRATCH_CLEANED__ === true,
                 dirtyFileSize: config.DIRTY_FILE_SIZE,
                 dirtyFilePath: scratch.dirtyFilePath
             });

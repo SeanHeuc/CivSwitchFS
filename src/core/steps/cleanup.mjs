@@ -343,6 +343,7 @@ export async function cleanupScratchAndHandles({
     triggerHandle,
     workerStateSafe,
     keepDomainSessionOpen = false,
+    scratchAlreadyCleaned = false,
     dirtyFileSize = 0,
     dirtyFilePath = ""
 }) {
@@ -392,29 +393,38 @@ export async function cleanupScratchAndHandles({
         cleanupAttempted = true;
         var cacheInvalidateResult = null;
 
-        if (dirtyFileSize > 0 && dirtyFilePath) {
-            try {
-                cacheInvalidateResult = ipcFileInvalidate(savedHandle, dirtyFilePath, dirtyFileSize);
-            } catch (error) {
-                cacheInvalidateResult = "throw:" + String(error);
+        if (scratchAlreadyCleaned) {
+            // The autoloader removed /hole before kaiHEN boot, while the save
+            // session still answered IPC. Do not retry on the dead session.
+            cleanupDeleteTransport = 0;
+            cleanupRemoveResult = 0;
+            cleanupCommitTransport = 0;
+            cleanupCommitResult = 0;
+        } else {
+            if (dirtyFileSize > 0 && dirtyFilePath) {
+                try {
+                    cacheInvalidateResult = ipcFileInvalidate(savedHandle, dirtyFilePath, dirtyFileSize);
+                } catch (error) {
+                    cacheInvalidateResult = "throw:" + String(error);
+                }
+                await verboseLog("CLEANUP: cache invalidate " + dirtyFilePath + " result=" + (typeof cacheInvalidateResult === "number"
+                    ? hex32(cacheInvalidateResult) : cacheInvalidateResult));
             }
-            await verboseLog("CLEANUP: cache invalidate " + dirtyFilePath + " result=" + (typeof cacheInvalidateResult === "number"
-                ? hex32(cacheInvalidateResult) : cacheInvalidateResult));
-        }
 
-        try {
-            var deleteStatus = ipcDeleteDirectoryRecursivelyChecked(savedHandle, SCRATCH_DIR);
-            cleanupDeleteTransport = deleteStatus.transport;
-            cleanupRemoveResult = deleteStatus.result;
-        } catch (error) {
-            cleanupErrors.push("delete=" + String(error));
-        }
-        try {
-            var commitStatus = ipcCommitChecked(savedHandle);
-            cleanupCommitTransport = commitStatus.transport;
-            cleanupCommitResult = commitStatus.result;
-        } catch (error) {
-            cleanupErrors.push("commit=" + String(error));
+            try {
+                var deleteStatus = ipcDeleteDirectoryRecursivelyChecked(savedHandle, SCRATCH_DIR);
+                cleanupDeleteTransport = deleteStatus.transport;
+                cleanupRemoveResult = deleteStatus.result;
+            } catch (error) {
+                cleanupErrors.push("delete=" + String(error));
+            }
+            try {
+                var commitStatus = ipcCommitChecked(savedHandle);
+                cleanupCommitTransport = commitStatus.transport;
+                cleanupCommitResult = commitStatus.result;
+            } catch (error) {
+                cleanupErrors.push("commit=" + String(error));
+            }
         }
 
         var closeForCleanup = function(handle, label) {

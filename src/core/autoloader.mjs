@@ -59,6 +59,16 @@ export async function run(input) {
     if (prepared && CONFIG.modules.includes("kaihen") &&
         CONFIG.kaihenAuto && !dev) {
         try {
+            // Clean /hole while the promoted save session still answers IPC.
+            // After kaiHEN boots that session can be gone; the post-boot
+            // cleanup would then report a transport error.
+            const scratch = fs.cleanupScratchBeforeBoot();
+
+            if (!scratch || !scratch.ok) {
+                await emitInfo("AUTOLOADER: scratch cleanup skipped: " +
+                    (scratch && scratch.reason ? scratch.reason : "unknown"));
+            }
+
             await kaihen.boot();
             await emitOk("AUTOLOADER: HEN: boot sequence complete");
             await emitOk("AUTOLOADER: kaiHEN installation complete. You can close Civ7 now.");
