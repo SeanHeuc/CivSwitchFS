@@ -527,13 +527,21 @@ async function runTrackedAttempt(usePreReservation = false,
         // From here the elevated handle stays open for kaiHEN; the guard at the
         // top of run() uses this to refuse a second run in the same process.
         globalThis.__AUTOLOADER_FS_DONE__ = true;
-        const lightCleanupComplete = attemptState.lightCleanupVerified &&
-            attemptState.holeCleanupVerified && trackingEnded;
+        // Scratch/commit safety is what matters here. A temporary handle
+        // close failure is a process-local leak, not a dirty cache or a
+        // failed /hole cleanup; keep it in the verbose log.
+        const temporarySafetyVerified = attemptState.lightCleanupVerified &&
+            attemptState.holeAbsentVerified && trackingEnded;
+        const cleanupDetail = temporarySafetyVerified ? "" :
+            " (" + (attemptState.lightCleanup
+                ? formatCleanupResult(attemptState.lightCleanup, true)
+                : "see verbose log") + ")";
         // fspSrv and the candidate storage are the retained endpoint that
         // kaiHEN consumes; they are never cleanup targets on this path.
-        await log(lightCleanupComplete
+        await log(temporarySafetyVerified
             ? "Temporary cleanup: OK\nRetained for kaiHEN: fspSrv, candidate storage"
-            : "Temporary cleanup: FAILED (see verbose log)\nRetained for kaiHEN: fspSrv, candidate storage");
+            : "Temporary cleanup: FAILED" + cleanupDetail +
+              "\nRetained for kaiHEN: fspSrv, candidate storage");
     } else if (attemptState.pidPromotionVerified) {
         const cleanupComplete = attemptState.cleanupVerified &&
             attemptState.holeCleanupVerified && trackingEnded &&
@@ -575,7 +583,7 @@ async function runTrackedAttempt(usePreReservation = false,
         attemptState.permissionProven &&
         attemptState.promotionRetained &&
         attemptState.lightCleanupVerified &&
-        attemptState.holeCleanupVerified &&
+        attemptState.holeAbsentVerified &&
         trackingEnded);
 
     if (completedWithCleanSession) {
@@ -1450,9 +1458,10 @@ async function runPayload(attemptState, runControl = null,
             attemptState.promotionRetained = true;
             attemptState.retainedEndpointActive = true;
             attemptState.workersQuiesced = promotion.workerStateSafe === true;
-            attemptState.lightCleanupVerified = Boolean(lightCleanup.cleanupVerified &&
-            promotionOutcome.contentFsHandleClosed !== false &&
-            promotionOutcome.contentFsDomainObjectClosed !== false);
+            attemptState.lightCleanup = lightCleanup;
+            attemptState.lightCleanupVerified = Boolean(lightCleanup.scratchVerified &&
+                promotionOutcome.contentFsHandleClosed !== false &&
+                promotionOutcome.contentFsDomainObjectClosed !== false);
             attemptState.workerStateSafe = lightCleanup.workerStateSafe;
             attemptState.primaryCleanupAttempted = lightCleanup.attempted === true;
             attemptState.primaryCommitVerified =

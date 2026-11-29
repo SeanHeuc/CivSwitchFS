@@ -460,15 +460,22 @@ export async function cleanupScratchAndHandles({
         closeForCleanup(rootSession, "fsp-session");
     }
 
-    var cleanupOk = cleanupAttempted && cleanupDeleteTransport === 0 &&
+    // Scratch/commit safety and handle hygiene are separate verdicts. The
+    // retained kaiHEN path may leave a temporary handle open without leaving
+    // /hole or a dirty save behind; that is a verbose detail, not a failed
+    // cleanup.
+    var cleanupScratchOk = cleanupAttempted && cleanupDeleteTransport === 0 &&
         cleanupRemoveResult === 0 && cleanupCommitTransport === 0 &&
-        cleanupCommitResult === 0 &&
-        cleanupHandlesClosed === cleanupExpectedHandles &&
-        cleanupCloseFailures.length === 0 && cleanupErrors.length === 0;
+        cleanupCommitResult === 0 && cleanupErrors.length === 0;
+    var cleanupHandlesOk = cleanupHandlesClosed === cleanupExpectedHandles &&
+        cleanupCloseFailures.length === 0;
+    var cleanupOk = cleanupScratchOk && cleanupHandlesOk;
     return {
         // Preserve the legacy `ok` contract for callers outside this workflow;
         // the payload consumes cleanupVerified for its explicit status line.
         ok: true,
+        scratchVerified: cleanupScratchOk,
+        handlesVerified: cleanupHandlesOk,
         cleanupVerified: cleanupOk,
         attempted: cleanupAttempted,
         skipped: !cleanupAttempted,
