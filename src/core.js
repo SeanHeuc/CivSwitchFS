@@ -529,9 +529,11 @@ async function runTrackedAttempt(usePreReservation = false,
         globalThis.__AUTOLOADER_FS_DONE__ = true;
         const lightCleanupComplete = attemptState.lightCleanupVerified &&
             attemptState.holeCleanupVerified && trackingEnded;
+        // fspSrv and the candidate storage are the retained endpoint that
+        // kaiHEN consumes; they are never cleanup targets on this path.
         await log(lightCleanupComplete
-            ? "Temporary handles closed.\nfspSrv and candidate storage remain open."
-            : "Cleanup incomplete.\nfspSrv and candidate storage remain open.");
+            ? "Temporary cleanup: OK\nRetained for kaiHEN: fspSrv, candidate storage"
+            : "Temporary cleanup: FAILED (see verbose log)\nRetained for kaiHEN: fspSrv, candidate storage");
     } else if (attemptState.pidPromotionVerified) {
         const cleanupComplete = attemptState.cleanupVerified &&
             attemptState.holeCleanupVerified && trackingEnded &&
@@ -578,7 +580,7 @@ async function runTrackedAttempt(usePreReservation = false,
 
     if (completedWithCleanSession) {
         await log("You just Civ Sevened your machine, congrats");
-        await log("Cleanup verified: the god fsp-srv handle and its " + "storage remain.");
+        await log("Handoff verified: fspSrv and candidate storage retained for kaiHEN.");
     }
 
     return attemptState;
@@ -1463,7 +1465,7 @@ async function runPayload(attemptState, runControl = null,
             lightCleanup.handlesClosed === lightCleanup.expectedHandles &&
             (lightCleanup.closeErrors || []).length === 0);
             attemptState.cleanupSummary =
-                "fspSrv and candidate storage intentionally retained";
+                "fspSrv and candidate storage retained for kaiHEN";
             cleanupWorkerStateSafe = lightCleanup.workerStateSafe;
             await verboseLog(formatCleanupResult(lightCleanup,
                                                  lightCleanup.workerStateSafe));
