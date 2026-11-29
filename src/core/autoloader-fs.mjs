@@ -57,12 +57,10 @@ const {
     closeHandle,
     IPC_SEND_DISPATCHER,
     ipcCommit,
-    ipcCommitChecked,
     ipcCreateDirectory,
     ipcCreateFile,
     ipcFreeSpace,
     ipcGetEntryType,
-    ipcDeleteDirectoryRecursivelyChecked,
     ipcListDirectory,
     ipcOpenFile,
     ipcSimpleCmd,
@@ -4350,40 +4348,6 @@ export function createFsSession(input, ctx) {
             }
         },
         prepareKaihen: () => prepareKaihen(input),
-        // The /hole scratch is only for the race. Delete and commit it while
-        // the promoted save handle still answers IPC; after kaiHEN boots the
-        // save session can be gone and the post-boot cleanup gets a transport
-        // error instead of a filesystem result.
-        cleanupScratchBeforeBoot: () => {
-            const save = input.savedHandle;
-
-            if (!save) {
-                return {ok: false, reason: "no-saved-handle"};
-            }
-
-            const deletion = ipcDeleteDirectoryRecursivelyChecked(save, "/hole");
-
-            if (deletion.transport !== 0 || deletion.result !== 0) {
-                return {ok: false, reason: "delete",
-                    transport: deletion.transport, result: deletion.result};
-            }
-
-            const commit = ipcCommitChecked(save);
-
-            if (commit.transport !== 0 || commit.result !== 0) {
-                return {ok: false, reason: "commit",
-                    transport: commit.transport, result: commit.result};
-            }
-
-            const check = ipcGetEntryType(save, "/hole");
-
-            if (check.error === 0) {
-                return {ok: false, reason: "still-present"};
-            }
-
-            globalThis.__AUTOLOADER_SCRATCH_CLEANED__ = true;
-            return {ok: true};
-        },
         // Narrow primitives for the kaiHEN boot module.  The sequence itself
         // lives in autoloader-kaihen.mjs; this module only exposes what it
         // owns (PM sessions, the gate launch and the exported SM).
