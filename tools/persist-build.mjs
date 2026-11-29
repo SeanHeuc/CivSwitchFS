@@ -141,6 +141,10 @@ export async function buildPersistentImage(options = {}) {
                                     options.manualPayload === true);
 
     if (options.manualPayload === true) {
+        // The manual payload is written before the output directory is created
+        // below. A clean build (make_persist_blobs.py removes dist/) therefore
+        // failed with ENOENT; create it here first.
+        await mkdir(outputDir, {recursive: true});
         const manualPath = path.join(outputDir, "tcp-payload.js");
         await writeFile(manualPath, payload.payload, "ascii");
         console.log("manual payload written: " + manualPath);
