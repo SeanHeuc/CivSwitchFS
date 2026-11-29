@@ -370,7 +370,7 @@ async function beginCleanupLog(attemptState) {
     }
 
     attemptState.cleanupLogStarted = true;
-    await log("Cleaning up...");
+    await verboseLog("Cleaning up...");
 }
 
 async function flushDeferredWaveLogLines(lines, finalSummary = null) {
@@ -532,23 +532,21 @@ async function runTrackedAttempt(usePreReservation = false,
         // failed /hole cleanup; keep it in the verbose log.
         const temporarySafetyVerified = attemptState.lightCleanupVerified &&
             attemptState.holeAbsentVerified && trackingEnded;
-        const cleanupDetail = temporarySafetyVerified ? "" :
-            " (" + [
-                !attemptState.lightCleanupVerified
-                    ? (attemptState.lightCleanup
-                        ? formatCleanupResult(attemptState.lightCleanup, true)
-                        : "scratch cleanup not verified")
-                    : "",
-                !attemptState.holeAbsentVerified
-                    ? "/hole absence not verified" : "",
-                !trackingEnded ? "allocation tracking did not end" : ""
-            ].filter(Boolean).join("; ") + ")";
+        const cleanupReason = temporarySafetyVerified ? "" : [
+            !attemptState.lightCleanupVerified
+                ? (attemptState.lightCleanup
+                    ? formatCleanupResult(attemptState.lightCleanup, true)
+                    : "scratch cleanup not verified")
+                : "",
+            !attemptState.holeAbsentVerified
+                ? "/hole absence not verified" : "",
+            !trackingEnded ? "allocation tracking did not end" : ""
+        ].filter(Boolean).join("; ") || "see verbose log";
         // fspSrv and the candidate storage are the retained endpoint that
         // kaiHEN consumes; they are never cleanup targets on this path.
         await log(temporarySafetyVerified
-            ? "Temporary cleanup: OK\nRetained for kaiHEN: fspSrv, candidate storage"
-            : "Temporary cleanup: FAILED" + cleanupDetail +
-              "\nRetained for kaiHEN: fspSrv, candidate storage");
+            ? "Cleaning up finished."
+            : "Cleaning up incomplete: " + cleanupReason);
     } else if (attemptState.pidPromotionVerified) {
         const cleanupComplete = attemptState.cleanupVerified &&
             attemptState.holeCleanupVerified && trackingEnded &&
@@ -594,8 +592,8 @@ async function runTrackedAttempt(usePreReservation = false,
         trackingEnded);
 
     if (completedWithCleanSession) {
-        await log("You just Civ Sevened your machine, congrats");
-        await log("Handoff verified: fspSrv and candidate storage retained for kaiHEN.");
+        await verboseLog("You just Civ Sevened your machine, congrats");
+        await verboseLog("Handoff verified: fspSrv and candidate storage retained for kaiHEN.");
     }
 
     return attemptState;
