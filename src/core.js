@@ -533,9 +533,16 @@ async function runTrackedAttempt(usePreReservation = false,
         const temporarySafetyVerified = attemptState.lightCleanupVerified &&
             attemptState.holeAbsentVerified && trackingEnded;
         const cleanupDetail = temporarySafetyVerified ? "" :
-            " (" + (attemptState.lightCleanup
-                ? formatCleanupResult(attemptState.lightCleanup, true)
-                : "see verbose log") + ")";
+            " (" + [
+                !attemptState.lightCleanupVerified
+                    ? (attemptState.lightCleanup
+                        ? formatCleanupResult(attemptState.lightCleanup, true)
+                        : "scratch cleanup not verified")
+                    : "",
+                !attemptState.holeAbsentVerified
+                    ? "/hole absence not verified" : "",
+                !trackingEnded ? "allocation tracking did not end" : ""
+            ].filter(Boolean).join("; ") + ")";
         // fspSrv and the candidate storage are the retained endpoint that
         // kaiHEN consumes; they are never cleanup targets on this path.
         await log(temporarySafetyVerified
