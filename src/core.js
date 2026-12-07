@@ -509,14 +509,14 @@ async function runTrackedAttempt(runControl = null) {
         attemptState.permissionProven &&
         attemptState.promotionRetained &&
         attemptState.lightCleanupVerified &&
-        attemptState.holeCleanupVerified &&
+        attemptState.holeAbsentVerified &&
         trackingEnded);
 
     if (completedWithCleanSession) {
         await clearVisualLog();
         const elapsedSeconds = ((Date.now() - runControl?.runStartedAt) / 1000).toFixed(1);
-        await log("You just Civ Sevened your machine in " + elapsedSeconds + " s, congrats!");
-        await log("Cleanup verified: the god fsp-srv handle and its storage remain.");
+        await verboseLog("You just Civ Sevened your machine in " + elapsedSeconds + " s, congrats!");
+        await verboseLog("Cleanup verified: the god fsp-srv handle and its storage remain.");
     }
 
     return attemptState;
@@ -1825,6 +1825,7 @@ async function promotePidOne(ctx) {
     attemptState.promotionRetained = true;
     attemptState.retainedEndpointActive = true;
     attemptState.workersQuiesced = promotion.workerStateSafe === true;
+    attemptState.lightCleanup = lightCleanup;
     attemptState.lightCleanupVerified = Boolean(lightCleanup.cleanupVerified &&
         outcome.contentFsHandleClosed !== false &&
         outcome.contentFsDomainObjectClosed !== false);
@@ -2812,14 +2813,33 @@ function formatRetryLimitSummary(attempt) {
 
 function createAttemptStatusMessage(attemptState, executionError, trackingEnded) {
     if (attemptState.promotionRetained) {
-        const cleanupComplete = attemptState.lightCleanupVerified &&
-            attemptState.holeCleanupVerified && trackingEnded;
+        /*
+         * fspSrv and the candidate storage are the retained endpoint that
+         * kaiHEN consumes; they are never cleanup targets on this path. Only
+         * the temporary cleanup matters, and the reserved /hole fallback is
+         * authoritative when the primary save session died after kaiHEN boot.
+         */
+        const temporarySafetyVerified = attemptState.holeAbsentVerified &&
+            (attemptState.lightCleanupVerified ||
+                attemptState.holeCleanupVerified) &&
+            trackingEnded;
 
-        if (cleanupComplete) {
-            return "Temporary handles closed.\nfspSrv and candidate storage remain open.";
+        if (temporarySafetyVerified) {
+            return "Clean up done.";
         }
 
-        return "Cleanup incomplete.\nfspSrv and candidate storage remain open.";
+        const cleanupReason = [
+            !attemptState.lightCleanupVerified
+                ? (attemptState.lightCleanup
+                    ? formatCleanupResult(attemptState.lightCleanup, true)
+                    : "scratch cleanup not verified")
+                : "",
+            !attemptState.holeAbsentVerified
+                ? "/hole absence not verified" : "",
+            !trackingEnded ? "allocation tracking did not end" : ""
+        ].filter(Boolean).join("; ") || "see verbose log";
+
+        return "Cleaning up incomplete: " + cleanupReason;
     }
 
     if (attemptState.pidPromotionVerified) {
