@@ -72,6 +72,14 @@ import {
     log,
     verboseLog
 } from "./core/logger.mjs";
+// The autoloader overlay: after promotion succeeds it prepares and boots
+// kaiHEN inside the elevated window. Upstream's core.js does not know about
+// it, so the two edits that wire it in live here.
+import {run as runAutoloaderStage} from "./core/autoloader.mjs";
+// The panel is the autoloader's shared surface (packages/userland/lib/ui.mjs),
+// not the FS payload's own <pre>. It is required: a second, half-working log
+// surface is worse than a clear failure because it looks like the product.
+import {installAutoloaderUI} from "./core/ui.mjs";
 import {
     clearVisualLog,
     installRunInputControls,
@@ -102,6 +110,16 @@ const RETRY_PAUSE_MS = 100;
 // ----- Entry point -----
 
 export async function run() {
+    // Mount the autoloader panel before anything else installs a log surface:
+    // installLoaderLogPatch() defers to it, and the panel is the only surface
+    // this product shows.
+    const ui = typeof installAutoloaderUI === "function"
+        ? installAutoloaderUI() : null;
+
+    if (!ui) {
+        throw new Error("autoloader panel unavailable: cannot report progress");
+    }
+
     installLoaderLogPatch();
 
     let logRelay = null;
@@ -1746,7 +1764,10 @@ async function promotePidOne(ctx) {
         domainSession: handles.domainSession,
         helpers, rootStageVerified: address.rootStageVerified,
         verifiedIdentityTargets: address.verifiedIdentityTargets,
-        workerStateSafe: address.addressCopy.workerStateSafe
+        workerStateSafe: address.addressCopy.workerStateSafe,
+        // The autoloader runs inside the elevated window and reports a handoff
+        // verdict; promotion.mjs restores the PID fields only after it does.
+        onElevated: runAutoloaderStage
     });
 
     const outcome = promotion?.promotionOutcome || {};

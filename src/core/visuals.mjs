@@ -4,6 +4,11 @@ let clearCurrentVisualLog = function () {};
 
 /** Clear the on-screen log panel, so the next attempt starts from an empty one. */
 export function clearVisualLog() {
+    // The autoloader panel owns the surface; its own reset path is used.
+    if (globalThis.__CIV_AUTOLOADER_UI__) {
+        return;
+    }
+
     const hostWindow = globalThis.window || globalThis;
     let logger = hostWindow.log;
 
@@ -20,6 +25,12 @@ export function clearVisualLog() {
 
 /** Route the loader's own console output through the payload log. The patch only lands once. */
 export function installLoaderLogPatch() {
+    // The autoloader panel is already mounted and owns globalThis.log; a
+    // second <pre> surface next to it is what this guard exists to prevent.
+    if (globalThis.__CIV_AUTOLOADER_UI__) {
+        return;
+    }
+
     const hostWindow = globalThis.window || globalThis;
 
     if (typeof hostWindow.log?.clear === "function") {

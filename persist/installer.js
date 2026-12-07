@@ -5,6 +5,22 @@ window.__cfsCreateInstaller = function (options) {
     var sourcePath = 'save:/saves/Single/XSTRIG.Civ7Save';
     var appOptionsPath = 'save:/saves/AppOptions.txt';
     var appOptionsMaxSize = 0x10000;
+    // The installer only replaces an existing save, so it assumes the game has
+    // already created save:/saves/Single. A console that never saved a game has
+    // no such tree and the create fails with 0x202 (PathNotFound). Create the
+    // missing parents first. exists() is checked here rather than relying on
+    // mkdir's own post-check: with the directory already present its post-check
+    // reads the result word and would reject a valid tree.
+    function ensureParentDirectories(fs, path) {
+        var parts = path.split('/');
+        var current = '';
+        for (var index = 0; index < parts.length - 1; index++) {
+            if (!parts[index]) continue;         // empty part after save:
+            current += (current ? '/' : '') + parts[index];
+            var name = current + '/';
+            if (!fs.exists(name)) fs.mkdir(name);
+        }
+    }
     var PROFILE = 'civ7-sdk-19f22ec5';
     // Pristine template distributed with this persistence payload.
     var TEMPLATE_BYTES = 1159730;
@@ -232,15 +248,26 @@ window.__cfsCreateInstaller = function (options) {
             offset % 4 ||
             offset > TEMPLATE_B64
         )
-            throw new Error('Template chunk invalid');
-        if (
-            typeof data !== 'string' ||
-            data.length % 4 ||
-            data.length > MAX_CHUNK ||
-            !/^[A-Za-z0-9+/]{4,}={0,2}$/.test(data) ||
-            (data.indexOf('=') !== -1 && offset + data.length !== TEMPLATE_B64)
-        )
-            throw new Error('Base64 chunk invalid');
+            throw new Error('Template chunk invalid: index=' + index +
+                ' offset=' + offset + ' limit=' + TEMPLATE_B64);
+        if (typeof data !== 'string')
+            throw new Error('Base64 chunk invalid: not a string (' +
+                typeof data + ')');
+        if (data.length % 4)
+            throw new Error('Base64 chunk invalid: length ' + data.length +
+                ' is not a multiple of 4 (index=' + index + ')');
+        if (data.length > MAX_CHUNK)
+            throw new Error('Base64 chunk invalid: length ' + data.length +
+                ' exceeds ' + MAX_CHUNK);
+        if (!/^[A-Za-z0-9+/]{4,}={0,2}$/.test(data))
+            throw new Error('Base64 chunk invalid: bad characters at index=' +
+                index + ' length=' + data.length +
+                ' head=' + JSON.stringify(data.slice(0, 12)) +
+                ' tail=' + JSON.stringify(data.slice(-12)));
+        if (data.indexOf('=') !== -1 && offset + data.length !== TEMPLATE_B64)
+            throw new Error('Base64 chunk invalid: padding at index=' + index +
+                ' offset=' + offset + ' len=' + data.length +
+                ' end=' + (offset + data.length) + ' expected=' + TEMPLATE_B64);
         if (offset + data.length > TEMPLATE_B64)
             throw new Error('Chunk out of template bounds');
         if (template.id !== id) template = { id: id, chunks: [] };
@@ -263,28 +290,41 @@ window.__cfsCreateInstaller = function (options) {
     async function operate(publish, staged) {
         if (busy || disposed) throw new Error('Installer busy or closed');
         busy = true;
+        // ASCII only: this string travels over the serial relay, which forwards
+        // bytes, so a U+2026 ellipsis arrives as mojibake ("Installing&").
+        state(publish ? 'Installing...' : 'Preparing save...');
         var introStatus = null;
-        state(publish ? 'Installing…' : 'Preparing save…');
         try {
             return await options.exclusive(async function () {
                 if (!image) throw new Error('No image ready');
+                if (typeof log === 'function') log('\u000f:STEP openFS begin');
                 var fs = options.openFS();
+                if (typeof log === 'function') log('\u000f:STEP openFS done');
                 try {
                     var source = staged
                         ? await stagedTemplate()
                         : await fs.read(sourcePath);
+                    if (typeof log === 'function')
+                        log('\u000f:STEP source ready ' + (source && source.length));
                     var candidate = codec.replace(
                         source,
                         image.stage,
                         image.triggerTiming,
                         image.hideTriggerText
                     );
+                    if (typeof log === 'function')
+                        log('\u000f:STEP replace done ' + candidate.length);
                     var report = { bytes: candidate.length };
                     if (!publish) return report;
+                    ensureParentDirectories(fs, sourcePath);
+                    if (typeof log === 'function')
+                        log('\u000f:STEP parents done');
                     if (fs.exists(sourcePath)) fs.delete(sourcePath);
-                    fs.mkdir('save:/saves');
-                    fs.mkdir('save:/saves/Single');
+                    if (typeof log === 'function')
+                        log('\u000f:STEP old removed, writing');
                     await fs.writeNew(sourcePath, candidate);
+                    if (typeof log === 'function')
+                        log('\u000f:STEP write done, committing');
                     var appOptionsResult = await disableIntroCinematics(fs);
                     var commitResult;
                     try {
@@ -311,6 +351,8 @@ window.__cfsCreateInstaller = function (options) {
                                 ? commitResult.error
                                 : 'Commit failed'
                         );
+                    if (typeof log === 'function')
+                        log('\u000f:STEP commit done');
                     installed = true;
                     return report;
                 } finally {

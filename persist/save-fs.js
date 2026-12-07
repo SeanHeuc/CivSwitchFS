@@ -127,8 +127,19 @@ window.__cfsCreateSaveFS = function (c) {
         c.write8(pointer + BigInt(bytes.length), 0n);
         return pointer;
     }
+    var callSeq = 0;
+    // Per-call tracing: one line per FS call, 40 of them for a save write.
+    // Debug level, so it reaches the serial relay and not the panel. The
+    // milestones the panel shows are the STEP lines in installer.js.
+    function note(text) {
+        if (typeof log === 'function') log('\u000e:' + text);
+    }
     function call(name, args) {
         if (disposed) throw new Error('FS closed');
+        callSeq++;
+        note('FS#' + callSeq + ' ' + name +
+            (name === 'write' || name === 'read'
+                ? ' off=' + args[1] + ' len=' + args[3] : ''));
         return c.call_rop.apply(
             null,
             [c.sdk_base + BigInt(profile[name][0])].concat(args)
@@ -190,6 +201,7 @@ window.__cfsCreateSaveFS = function (c) {
             } // CloseFile returns void.
         },
         writeNew: async function (name, bytes) {
+            note('writeNew begin ' + bytes.length);
             check('create', [path(path1, name), BigInt(bytes.length)]);
             var handle = open(name, 2);
             try {
@@ -205,6 +217,7 @@ window.__cfsCreateSaveFS = function (c) {
                     ]);
                     await pause();
                 }
+                note('writeNew done');
             } finally {
                 call('close', [handle]);
             }

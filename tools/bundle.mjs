@@ -59,7 +59,8 @@ export async function buildPayload({
     minifyIdentifiers = true,
     forceVerbose = false,
     relayHost = "",
-    relayPort = 0
+    relayPort = 0,
+    profile = "unlabelled"
 } = {}) {
     const relay = {host: normalizeRelayHost(relayHost), port: normalizeRelayPort(relayPort)};
     const entryPath = path.resolve(entry);
@@ -75,7 +76,10 @@ export async function buildPayload({
         minifySyntax: !debug && minifyBundle,
         write: false,
         metafile: true,
-        logLevel: "silent"
+        logLevel: "silent",
+        // config.mjs reads this with a typeof guard, so a bundle built without
+        // the define behaves as false.
+        define: {__CIV_BUILD_PROFILE__: JSON.stringify(profile)}
     });
 
     const bindings = [...new Set([
@@ -252,6 +256,10 @@ function makePayload(bundle, apiEntries, forceVerbose = false, relay = {host: ""
     const preamble = flags.length ? flags.join("\n") + "\n" : "";
     return `(async () => {\ntry {\n${preamble}${loadCore()}\n\n` +
         `${wrapBundle(bundle, apiEntries)}\n} catch (__e) {\n` +
-        `await log("PAYLOAD ERROR: " + __e.message);\n` +
-        `await log(__e.stack);\n}\n})()`;
+        // The failure line is a real message and goes to the panel; the stack
+        // is diagnostic and is tagged debug so it reaches the serial console
+        // only. Printing the stack to the panel is how a one-line error became
+        // a full screen of red text during an install.
+        `await log("\\u0012:PAYLOAD ERROR: " + __e.message);\n` +
+        `await log("\\u000e:" + __e.stack);\n}\n})()`;
 }

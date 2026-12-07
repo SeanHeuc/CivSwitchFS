@@ -8,149 +8,60 @@
     }
     window.__xs_loaded = true;
 
+    // --debug-ui build flag. Normal builds leave the panel at info+; the
+    // debug build shows the debug lines and the overlay's address detail.
+    if (typeof __CIV_DEBUG_UI__ !== "undefined" && __CIV_DEBUG_UI__ === true)
+        globalThis.__AUTOLOADER_DEBUG__ = true;
+
     Sound.volumeSetMaster(0);
 
     document.body.innerHTML='';
     
-    // CivSwitchFS customization: append immediately so unawaited logs do not
-    // queue behind display frames, while awaited logs still wait for paint.
-    window.log = function lazyLog(msg) {
-        var MAX = 100;
-        var viewportWidth = Number(document.documentElement.clientWidth) ||
-            Number(window.innerWidth) || 0;
-        var compact = viewportWidth > 0 && viewportWidth <= 700;
-        var fontSize = '18px';
-        var timestampFontSize = '14px';
-        var rowPadding = '3px 14px';
-        var timestampMargin = '18px';
-        if (compact) {
-            fontSize = '15px';
-            timestampFontSize = '12px';
-            rowPadding = '3px 10px';
-            timestampMargin = '12px';
-        }
+    // The log surface, for stage two.
+    //
+    // This payload runs in a fresh process after Civ7 restarts, so it cannot
+    // inherit the pipeline the chat payload installed -- that process is gone.
+    // It therefore installs its own, from the same modules, so both stages draw
+    // the same panel and emit the same format.
+    //
+    // There is no fallback surface. Upstream shipped its own <pre> logger here
+    // and this file kept it as a "standalone build" path -- but that path is
+    // what put a second, differently-styled UI on screen whenever anything in
+    // the chain went wrong, which is worse than no UI at all: it looks like the
+    // product, so it is mistaken for the product. The pipeline and the panel are
+    // bundled unconditionally by tools/persist-build.mjs, and if they are
+    // missing the payload throws instead of drawing something else.
+    //
+    // The bundle itself is injected at PANEL_INJECT below, not here: this file
+    // is minified in place, so the definitions have to exist before the first
+    // call. Calling installLog() at this point used to throw "installLog is not
+    // a function" -- the panel was defined a hundred lines further down -- and
+    // the console showed a black screen with no error, which is the worst
+    // possible way to fail.
 
-        var output = document.createElement('div');
-        output.setAttribute('aria-label', 'CivSwitchFS logs');
-        output.setAttribute('role', 'log');
-        Object.assign(output.style, {
-            position: 'fixed',
-            top: '0',
-            left: '0',
-            right: '0',
-            bottom: '0',
-            zIndex: '2147483647',
-            boxSizing: 'border-box',
-            margin: '0',
-            padding: '10px 0 22px',
-            overflowY: 'auto',
-            overflowX: 'hidden',
-            fontFamily: "Consolas, 'Liberation Mono', monospace",
-            fontSize: fontSize,
-            lineHeight: '1.5',
-            background: '#282c34',
-            color: '#f2f3f5',
-            whiteSpace: 'normal',
-            overscrollBehavior: 'contain'
-        });
-        document.body.appendChild(output);
+    // PANEL_INJECT: the autoloader's pipeline and panel are spliced in directly
+    // above this line by tools/persist-build.mjs, so the names exist from here
+    // on. Everything below may log.
+    installLog();
+    var __panel = mountAutoloaderUI();
+    if (!__panel) throw new Error("autoloader panel failed to mount");
+    // Stage two's first line. If this is missing from the screen the panel
+    // never came up, and every later line would be missing too -- this one is
+    // the difference between "the payload died at once" and "it ran and the
+    // next step failed".
+    log("\u0010:Civ-Autoloader v" + __CIV_VERSION__ + " by sean (build " +
+        __CIV_BUILD_UTC__ + ")");
 
-        var lines = [];
+    // Paint before the exploit. It runs for seconds as one synchronous ROP
+    // chain and nothing can repaint until it yields, so without this wait the
+    // screen keeps the game's own frame -- the leader portrait -- while our
+    // panel already exists underneath.
+    await new Promise(function (resolve) {
+        const raf = globalThis.requestAnimationFrame;
+        if (raf) raf(function () { setTimeout(resolve, 0); });
+        else setTimeout(resolve, 0);
+    });
 
-        function formatTimestamp(date) {
-            function twoDigits(value) {
-                return String(value).padStart(2, '0');
-            }
-            function threeDigits(value) {
-                return String(value).padStart(3, '0');
-            }
-            return twoDigits(date.getHours()) + ':' +
-                twoDigits(date.getMinutes()) + ':' +
-                twoDigits(date.getSeconds()) + '.' +
-                threeDigits(date.getMilliseconds());
-        }
-
-        function appendLine(line, timestamp) {
-            var row = document.createElement('div');
-            Object.assign(row.style, {
-                display: 'flex',
-                alignItems: 'center',
-                boxSizing: 'border-box',
-                padding: rowPadding,
-                fontSize: fontSize,
-                lineHeight: '1.5'
-            });
-
-            var stamp = document.createElement('span');
-            stamp.textContent = timestamp;
-            Object.assign(stamp.style, {
-                color: '#9bcaff',
-                flex: '0 0 13ch',
-                whiteSpace: 'nowrap',
-                fontSize: timestampFontSize,
-                lineHeight: '1.5',
-                userSelect: 'none',
-                marginRight: timestampMargin
-            });
-
-            var content = document.createElement('span');
-            content.textContent = line || '\u00a0';
-            Object.assign(content.style, {
-                minWidth: '0',
-                color: '#e8ece8',
-                whiteSpace: 'pre-wrap',
-                overflowWrap: 'break-word',
-                wordBreak: 'break-word'
-            });
-
-            row.appendChild(stamp);
-            row.appendChild(content);
-            output.appendChild(row);
-            lines.push(row);
-
-            while (lines.length > MAX) {
-                var oldestLine = lines.shift();
-                if (oldestLine.parentNode === output)
-                    output.removeChild(oldestLine);
-            }
-            output.scrollTop = output.scrollHeight;
-        }
-
-        function waitForDisplayFrame() {
-            return new Promise(resolve => requestAnimationFrame(resolve));
-        }
-
-        // Keep Gezine's promise ordering so awaited logs include earlier paints.
-        var tail = Promise.resolve();
-
-        function clearLog() {
-            tail = tail.then(function() {
-                lines.length = 0;
-                output.textContent = '';
-                output.scrollTop = 0;
-                return waitForDisplayFrame();
-            });
-            return tail;
-        }
-
-        window.log = function log(msg) {
-            tail = tail.then(function() {
-                var timestamp = formatTimestamp(new Date());
-                var messageLines = String(msg).replace(/\r\n?/g, '\n')
-                    .split('\n');
-                messageLines.forEach(function(line) {
-                    appendLine(line, timestamp);
-                });
-                return waitForDisplayFrame();
-            });
-            return tail;
-        };
-
-        window.log.clear = clearLog;
-
-        return window.log(msg);
-    };
-    
     function sleep(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
     }
@@ -1194,6 +1105,81 @@
         }
 
 
+        // The game's WebKit has no Intl and its Date is UTC. The only local
+        // time is time:u; read it once the exploit primitives exist, before the
+        // embedded FS payload starts. The panel re-reads the global on each
+        // stamp, so the lines after this use the console's zone.
+        function probeTimezone() {
+            try {
+                call_rop(sdk_base + 0x14c960n);              // SM Initialize
+                const out = malloc(8), name = malloc(16);
+                write32(out, 0n);
+                write32(name, 0x656d6974n);                  // "time"
+                write32(name + 4n, 0x0000753an);             // ":u\0"
+                call_rop(sdk_base + 0x14cab0n, out, name);   // SM GetService
+                const timeHandle = Number(read32(out)) >>> 0;
+                if (!timeHandle) return;
+                function timeReply(p) {
+                    const t0 = Number(read32(p)) >>> 0;
+                    const t1 = Number(read32(p + 4n)) >>> 0;
+                    let at = 8;
+                    const copies = [], moves = [];
+                    if (t1 >>> 31) {
+                        const sp = Number(read32(p + 8n)) >>> 0;
+                        at = 12;
+                        if (sp & 1) at += 8;
+                        let n = (sp >>> 1) & 15;
+                        for (let i = 0; i < n; i++) {
+                            copies.push(Number(read32(p + BigInt(at))) >>> 0);
+                            at += 4;
+                        }
+                        n = (sp >>> 5) & 15;
+                        for (let i = 0; i < n; i++) {
+                            moves.push(Number(read32(p + BigInt(at))) >>> 0);
+                            at += 4;
+                        }
+                    }
+                    at += (t0 >>> 16 & 15) * 8;
+                    at += ((t0 >>> 20 & 15) + (t0 >>> 24 & 15) +
+                        (t0 >>> 28 & 15)) * 12;
+                    at = (at + 15) & ~15;
+                    return {
+                        p,
+                        result: Number(read32(p + BigInt(at + 8))) >>> 0,
+                        data: at + 16,
+                        copies, moves
+                    };
+                }
+                function timeSend(handle, command, posix) {
+                    const p = malloc(0x1000);
+                    for (let i = 0; i < 0x40; i += 4) write32(p + BigInt(i), 0n);
+                    write32(p, 4n);
+                    write32(p + 4n, posix === undefined ? 8n : 10n);
+                    write32(p + 0x10n, 0x49434653n);
+                    write32(p + 0x18n, BigInt(command));
+                    if (posix !== undefined) {
+                        write32(p + 0x20n, BigInt(posix % 4294967296));
+                        write32(p + 0x24n,
+                            BigInt(Math.floor(posix / 4294967296)));
+                    }
+                    call_rop(sdk_base + 0x14ba90n, BigInt(handle), p, 0x1000n);
+                    return timeReply(p);
+                }
+                const clockReply = timeSend(timeHandle, 0);
+                const tzReply = timeSend(timeHandle, 3);
+                const clock = clockReply.moves[0] || clockReply.copies[0];
+                const tz = tzReply.moves[0] || tzReply.copies[0];
+                if (!clock || !tz) return;
+                const now = timeSend(clock, 0);
+                const posix = Number(read32(now.p + BigInt(now.data))) +
+                    Number(read32(now.p + BigInt(now.data + 4))) * 4294967296;
+                const cal = timeSend(tz, 101, posix);
+                const offset = Number(read32(cal.p + BigInt(cal.data + 0x1C))) | 0;
+                if (cal.result || !offset) return;
+                globalThis.__AUTOLOADER_TZ_OFFSET = offset / 60;
+            } catch (ignored) {}
+        }
+
         function show_dialog(string1, string2) {
             
             const ShowApplicationError_addr = sdk_base + 0x311620n;
@@ -1212,7 +1198,17 @@
 
         // ==== remote JS loader ====
         const PORT = 9026;
+        // How long one listener stays up waiting for the workstation. Long
+        // enough that the operator can read the address off the screen and
+        // connect; short enough that an unattended console eventually rebuilds
+        // instead of sitting on a socket that may have gone stale.
+        const ACCEPT_WAIT_MS = 10 * 60 * 1000;
 
+        // Must be at least the build's payload cap (tools/bundle.mjs
+        // MAX_PAYLOAD_BYTES). 500 KiB is the size every verified run used:
+        // raising it moves the startup allocation, and the exploit is
+        // calibrated against this heap. Grow it as its own change, with a run
+        // to confirm the race still lands.
         const MAXSIZE = 500 * 1024;
 
         const F_Socket     = sdk_base + 0x14d4c0n;  // nn::socket::Socket(int, int, int)
@@ -1275,46 +1271,71 @@
         const sockaddr_in = malloc(16);
         const addrlen = malloc(8);
         const enable = malloc(4);
+        // Allocated at startup, in every build. The release payload never
+        // reads from it, but it must still exist: the exploit's heap layout is
+        // part of its calibration, and a layout that differs between the build
+        // we tested and the build we ship is a variable with no upside.
         const payload_buf = malloc(MAXSIZE);
         const LOG_RELAY_CHUNK_BYTES = 2048;
         const line_buf = malloc(LOG_RELAY_CHUNK_BYTES);
 
+        // A second serial path, for the stage-2 TCP loader. Registered as a sink
+        // on the shared pipeline rather than wrapping window.log: wrapping was
+        // what let one layer silently replace another. The socket is opened
+        // later, so the sink no-ops until _log_socket_fd is set.
         let _log_socket_fd = null;
-        const _loader_old_log = window.log;
-        const _loader_old_log_clear = _loader_old_log.clear;
-        const _loader_log = async function (message) {
-            if (_log_socket_fd !== null) {
+        // The socket sink is not optional. Without it the payload still runs
+        // and the log goes nowhere, which is indistinguishable from a console
+        // that died before saying anything -- the exact failure this channel
+        // exists to prevent. A build that forgot to publish addSink is a build
+        // error, so say so on the screen and stop.
+        if (typeof addSink !== "function") {
+            throw new Error("log sink missing: the build did not publish addSink");
+        }
+        {
+            addSink("persist-socket", function (record) {
+                if (_log_socket_fd === null) return;
                 try {
-                    const bytes = text_encode(String(message) + "\n");
+                    // "<level>:<text>\n", one message per line. The level
+                    // travels with the line so the reader can colour it and the
+                    // saved transcript keeps it; a fixed "info" made every line
+                    // look like routine progress, including the failures.
+                    const line = record.level + ":" + record.text + "\n";
+                    // line_buf is 2048 bytes and write_string does not bound
+                    // check. A stack trace can be longer than that, and writing
+                    // past the allocation corrupts the heap -- which then looks
+                    // like a random crash a hundred waves later. Truncate, but
+                    // keep the newline: a truncated line without it merges with
+                    // the next one in the reader.
+                    let bytes = text_encode(line);
+                    if (bytes.length > LOG_RELAY_CHUNK_BYTES - 1) {
+                        const kept = bytes.subarray(0, LOG_RELAY_CHUNK_BYTES - 2);
+                        bytes = new Uint8Array(kept.length + 1);
+                        bytes.set(kept, 0);
+                        bytes[kept.length] = 0x0a;
+                    }
+                    // send() may accept less than the whole line. Ignoring the
+                    // return value dropped the tail; loop until it is all out.
                     let offset = 0;
-                    let relayFailed = false;
-                    while (offset < bytes.length && !relayFailed) {
-                        const chunkEnd = Math.min(
-                            offset + LOG_RELAY_CHUNK_BYTES, bytes.length);
-                        while (offset < chunkEnd) {
-                            const remaining = bytes.subarray(offset, chunkEnd);
-                            write_buffer(line_buf, remaining);
-                            const sent = send(_log_socket_fd, line_buf,
-                                remaining.length, 0);
-                            if (sent <= 0n) {
-                                relayFailed = true;
-                                break;
-                            }
-                            offset += Number(sent);
-                        }
+                    while (offset < bytes.length) {
+                        const remaining = bytes.subarray(offset);
+                        write_buffer(line_buf, remaining);
+                        const sent = Number(send(_log_socket_fd, line_buf,
+                            BigInt(remaining.length), 0));
+                        if (sent <= 0) break;
+                        offset += sent;
                     }
                 } catch (e) {}
-            }
-            return _loader_old_log.apply(this, arguments);
-        };
-        // Preserve optional logger APIs such as the custom clear method.
-        if (typeof _loader_old_log_clear === "function") {
-            _loader_log.clear = function () {
-                return _loader_old_log_clear.apply(
-                    _loader_old_log, arguments);
-            };
+            });
         }
-        window.log = _loader_log;
+
+        // There is deliberately no second debug channel here. Stage two's log
+        // leaves the console over the same socket the payload arrived on:
+        // remote_js_loader() points the sink at the client before it evals
+        // anything, so the last line before a crash has already been sent. A
+        // separate listener would be the same job done twice, on a port that
+        // has to be configured and a connection that can fail silently -- the
+        // failure mode that cost us the most time.
 
         function create_socket() {
             for (let i = 0; i < 16; i++) write8(sockaddr_in + BigInt(i), 0);
@@ -1388,7 +1409,7 @@
                 let announced = false;
                 while (current_ip === null) {
                     if (!announced) {
-                        await log("network down - waiting for network..");
+                        await log("\u000f:network down - waiting for network..");
                         announced = true;
                     }
                     await sleep(2000);
@@ -1404,101 +1425,198 @@
                     if (setupFails % 3 === 0) {
                         try { Network.resetNetworkCommunication(); } catch (e) {}
                     }
-                    await log("listener setup failed: " + err.message);
+                    await log("\u0012:listener setup failed: " + err.message);
                     await sleep(2000);
                     continue;
                 }
 
                 const network_str = current_ip + ":" + PORT;
 
-                let acceptFails = 0;
                 let badConns = 0;
                 while (true) {
+                    let client_fd = -1n;
                     try {
-                        await log("Awaiting payload at " + network_str);
+                        // One line per listener lifetime, not per poll. This used
+                        // to sit inside the poll loop and the transcript filled
+                        // with the same sentence while the console waited.
+                        await log("\u0010:Awaiting payload at " + network_str);
 
-                        write32(addrlen, 16);
-                        const client_fd = accept(sock_fd, sockaddr_in, addrlen);
-
-                        if (client_fd === -1n) {
-                            acceptFails++;
-                            if (acceptFails >= 2) break;
-                            continue;
+                        // accept() is non-blocking on this stack: with nobody
+                        // waiting it returns -1 at once. Upstream gave up after
+                        // two consecutive misses -- a window of roughly one
+                        // frame -- so the operator had to be lucky to connect at
+                        // all, and a connection that landed while the listener
+                        // was being rebuilt was completed by the kernel and then
+                        // dropped by close(), losing the payload with no error
+                        // on either side. Wait a real interval instead.
+                        const acceptDeadline = Date.now() + ACCEPT_WAIT_MS;
+                        while (Date.now() < acceptDeadline) {
+                            write32(addrlen, 16);
+                            client_fd = accept(sock_fd, sockaddr_in, addrlen);
+                            if (client_fd !== -1n) break;
+                            await sleep(50);
                         }
-                        acceptFails = 0;
+                        if (client_fd === -1n) {
+                            await log("\u000f:no payload connection in " +
+                                Math.round(ACCEPT_WAIT_MS / 1000) +
+                                "s - rebuilding the listener");
+                            break;
+                        }
+
+                        // The log sink starts here, not after the read. The
+                        // read can fail, and a failure that only ever reaches
+                        // the screen is the one kind of failure this channel
+                        // exists to prevent.
+                        write32(enable, 1);
+                        setsockopt(client_fd, SOL_SOCKET, 0x800, enable, 4);
+                        _log_socket_fd = client_fd;
+
+                        // Framed payload: a 4-byte little-endian length, then
+                        // exactly that many bytes.
+                        //
+                        // Upstream read until recv() returned 0, which makes the
+                        // peer's FIN the end-of-message marker. That only works
+                        // if a half-close leaves the other direction usable, and
+                        // on this stack it does not: once the sender shut down
+                        // its write side, the console's send() failed silently,
+                        // so the log -- the entire reason for the channel --
+                        // stopped at the exact moment the payload started. A
+                        // length prefix needs no FIN, so the connection stays
+                        // whole in both directions for as long as the payload
+                        // runs.
+                        let header_read = 0;
+                        while (header_read < 4) {
+                            const n = Number(recv(client_fd,
+                                line_buf + BigInt(header_read),
+                                4 - header_read, 0));
+                            if (n <= 0) break;
+                            header_read += n;
+                        }
+                        const declared = header_read === 4
+                            ? Number(read32(line_buf)) : 0;
 
                         let total_read = 0;
                         let read_error = false;
 
-                        while (total_read < MAXSIZE) {
-                            const bytes_read = recv(
-                                client_fd,
-                                payload_buf + BigInt(total_read),
-                                MAXSIZE - total_read,
-                                0
-                            );
+                        if (declared <= 0 || declared > MAXSIZE) {
+                            await log("\u0012:bad payload length: " + declared);
+                            read_error = true;
+                        } else {
+                            while (total_read < declared) {
+                                const bytes_read = recv(
+                                    client_fd,
+                                    payload_buf + BigInt(total_read),
+                                    declared - total_read,
+                                    0
+                                );
 
-                            const n = Number(bytes_read);
+                                const n = Number(bytes_read);
 
-                            if (n === 0) break;
-                            if (n < 0) {
-                                await log("read() error: " + n);
-                                read_error = true;
-                                break;
+                                if (n === 0) break;
+                                if (n < 0) {
+                                    await log("\u0012:read() error: " + n);
+                                    read_error = true;
+                                    break;
+                                }
+
+                                total_read += n;
                             }
-
-                            total_read += n;
                         }
 
-                        if (read_error || total_read === 0) {
-                            await log(read_error ? "connection dropped" : "No valid data received");
+                        if (read_error || total_read !== declared) {
+                            await log("\u0012:" + (read_error
+                                ? "connection dropped"
+                                : "incomplete payload: " + total_read +
+                                  " of " + declared + " bytes"));
+                            _log_socket_fd = null;
                             close(client_fd);
+                            client_fd = -1n;
                             badConns++;
                             if (badConns >= 3) break;
                             continue;
                         }
                         badConns = 0;
 
-                        const bytes = new Array(total_read);
-                        for (let i = 0; i < total_read; i++) {
-                            bytes[i] = Number(read8(payload_buf + BigInt(i)));
+                        // The body starts with a format byte: 0 = JS text,
+                        // 1 = raw deflate. Compression is what lets the
+                        // payload grow without growing the startup buffer --
+                        // and the buffer's size is part of the heap the
+                        // exploit is calibrated against.
+                        const format = Number(read8(payload_buf));
+                        const bodyLen = total_read - 1;
+                        const bytes = new Array(bodyLen);
+                        for (let i = 0; i < bodyLen; i++) {
+                            bytes[i] = Number(read8(payload_buf + BigInt(1 + i)));
                         }
 
-                        const js_code = bytes_to_string(bytes);
+                        let js_code;
+                        if (format === 1) {
+                            if (typeof inflate !== "function" ||
+                                typeof str !== "function") {
+                                await log("\u0012:compressed payload, but this " +
+                                    "build has no decoder");
+                                _log_socket_fd = null;
+                                close(client_fd);
+                                client_fd = -1n;
+                                badConns++;
+                                if (badConns >= 3) break;
+                                continue;
+                            }
+                            js_code = str(inflate(bytes));
+                        } else if (format === 0) {
+                            js_code = bytes_to_string(bytes);
+                        } else {
+                            await log("\u0012:unknown payload format: " + format);
+                            _log_socket_fd = null;
+                            close(client_fd);
+                            client_fd = -1n;
+                            badConns++;
+                            if (badConns >= 3) break;
+                            continue;
+                        }
 
-                        write32(enable, 1);
-                        setsockopt(client_fd, SOL_SOCKET, 0x800, enable, 4);
-                        _log_socket_fd = client_fd;
-
-                        await log("Executing payload...");
+                        if (globalThis.__CIV_AUTOLOADER_UI__ &&
+                            typeof globalThis.__CIV_AUTOLOADER_UI__.reset === "function") {
+                            globalThis.__CIV_AUTOLOADER_UI__.reset();
+                        }
+                        await log("\u0010:Executing payload...");
                         try {
                             try {
                                 await eval(js_code);
-                                await log("Executed successfully");
+                                await log("\u0011:Executed successfully");
                             } catch (e) {
-                                await log("Error in payload: " + e.message);
+                                await log("\u0012:Error in payload: " + e.message);
                                 await log(e.stack);
                             }
                         } finally {
                             _log_socket_fd = null;
                             close(client_fd);
+                            client_fd = -1n;
                         }
 
                     } catch (e) {
-                        await log("ERROR in accept loop: " + e.message);
+                        if (client_fd !== -1n) {
+                            _log_socket_fd = null;
+                            try { close(client_fd); } catch (ignored) {}
+                            client_fd = -1n;
+                        }
+                        await log("\u0012:ERROR in accept loop: " + e.message);
                         await log(e.stack);
                     }
                 }
 
                 close(sock_fd);
-                await log("listener dead - rebuilding on port " + PORT);
+                await log("\u000f:listener dead - rebuilding on port " + PORT);
             }
         }
-        await log("CivSwitch 1.0 by Gezine");
+        probeTimezone();
+        await log("\u000f:CivSwitch 1.0 by Gezine");
         remote_js_loader();        
         
     } catch (e) {                
-        await log('EXCEPTION: ' + e.message);
+        // Fatal: the payload never reached its listener. Tag it, or the panel
+        // (which drops unmarked developer detail) shows nothing at all.
+        await log("\u0012:EXCEPTION: " + e.message);
         await log(e.stack);
     }
     

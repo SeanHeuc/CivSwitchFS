@@ -71,7 +71,18 @@ function writeStr(buf, str) {
 }
 
 function write_bytes(addr, bytes) {
-    for (let i = 0; i < bytes.length; i++) {
+    // One write64 per 8 bytes instead of one write8 per byte: the loader's
+    // write8 is a per-call hop, so a multi-megabyte write costs eight times
+    // fewer calls. The tail uses write8 so any length is exact.
+    let i = 0;
+    for (; i + 8 <= bytes.length; i += 8) {
+        let word = 0n;
+        for (let j = 7; j >= 0; j--) {
+            word = (word << 8n) | BigInt(bytes[i + j]);
+        }
+        write64(addr + BigInt(i), word);
+    }
+    for (; i < bytes.length; i++) {
         write8(addr + BigInt(i), BigInt(bytes[i]));
     }
 }
