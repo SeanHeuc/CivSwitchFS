@@ -36,6 +36,12 @@ const PERSIST_DIR = path.join(ROOT, "persist");
 // The shared userland library, one level up from this submodule.
 const USERLAND_LIB = path.join(ROOT, "..", "..", "packages", "userland", "lib");
 
+// Plain-text marker written at the very top of the outer stage. The save
+// stores that stage as hex, so an installer can decode the first bytes and
+// read the version and the mode without inflating anything. 16000 is
+// Civ-Autoloader 1.6.0 beta; later releases raise it.
+const SAVE_MARKER_VERSION = 16000;
+
 export async function buildPersistentImage(options = {}) {
     const debugPayload = options.debugPayload === true;
     const minifyPayload = options.minifyPayload === true;
@@ -170,8 +176,17 @@ export async function buildPersistentImage(options = {}) {
 
     const encoded = compressed.toString("base64");
     const decodeExpression = "str(inflate(B64(" + JSON.stringify(encoded) + ")))";
+    // The marker sits before the licence blocks so it is the first thing an
+    // installer sees after the profile line, and it stays outside the
+    // compressed payload on purpose.
+    const saveMarker =
+        "/* civ-autoloader-save v=" + versionMeta.version +
+        " ver=" + SAVE_MARKER_VERSION +
+        " mode=" + (options.manualPayload === true ? "manual" : "normal") +
+        " */\n";
     const stage =
         "/*civswitchfs profile=" + PROFILE + "*/\n" +
+        saveMarker +
         licenseBlock("CivSwitchFS", localLicense) +
         licenseBlock("CivSwitch", upstreamLicense) +
         decoder + "\neval(" + decodeExpression + ");\n";
