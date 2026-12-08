@@ -319,6 +319,8 @@ async function runAttemptLoop({defaultTimingConfig, runControl, runTotals}) {
         }
 
         runControl.currentAttempt = attempt;
+        // An unsafe verdict belongs to the attempt that printed it.
+        globalThis.__CIV_UNSAFE_STATE__ = false;
         const result = await runTrackedAttempt(runControl);
         accumulateRunTotals(runTotals, result);
 
@@ -333,6 +335,7 @@ async function runAttemptLoop({defaultTimingConfig, runControl, runTotals}) {
             }
 
             await logSafeRestartStatus(result);
+            await emitAutoloaderFinish(result);
             return;
         }
 
@@ -488,6 +491,12 @@ async function runTrackedAttempt(runControl = null) {
 
     if (attemptStatusMessage) {
         await log(attemptStatusMessage);
+        if (attemptStatusMessage.startsWith("STATE IS UNKNOWN") ||
+            attemptStatusMessage.startsWith("STATE IS UNSAFE") ||
+            attemptStatusMessage.startsWith("STATE IS SAFE TO RESTART")) {
+            // An unknown or unsafe verdict keeps the last word on screen.
+            globalThis.__CIV_UNSAFE_STATE__ = true;
+        }
     }
 
     await log(formatAttemptStateLine(attemptState, runControl?.currentAttempt));
@@ -2707,6 +2716,24 @@ async function logSafeRestartStatus(result) {
     }
 
     await log("STATE IS SAFE TO RESTART (no dirty entry remains) - a normal shutdown is not forced to a hard reboot, but the hard reboot remains the lowest-risk exit and is advised before the next run.");
+}
+
+/**
+ * The autoloader's closing line, which autoloader.mjs holds back until the
+ * attempt has printed its verdict, cleanup and summary. An unsafe or unknown
+ * state keeps the last word, so the panel stays on its recovery instruction
+ * instead of ending on "finished".
+ */
+async function emitAutoloaderFinish(result) {
+    const finish = globalThis.__AUTOLOADER_FINISH__;
+    if (typeof finish !== "function") {
+        return;
+    }
+    globalThis.__AUTOLOADER_FINISH__ = null;
+    if (globalThis.__CIV_UNSAFE_STATE__ === true || result?.safeToRetry === true) {
+        return;
+    }
+    await finish();
 }
 
 /** Summarize direct alias readback verdicts for a diagnostic bench. */

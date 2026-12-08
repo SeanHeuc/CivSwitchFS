@@ -586,6 +586,9 @@ function isFallbackHoleCleanupComplete(attemptState) {
  * state, so the user gets one action from every failure path.
  */
 export function formatUnsafeState(reason) {
+    // The panel ends the run on this line, so the autoloader's closing line
+    // must not follow it.
+    globalThis.__CIV_UNSAFE_STATE__ = true;
     const detail = String(reason || "retained endpoint may be active")
         .replace(/[.!]+$/, "");
     return "STATE IS UNSAFE - " + detail + ". Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).";

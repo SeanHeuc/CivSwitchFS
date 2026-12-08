@@ -26,6 +26,9 @@ export async function run(input) {
         globalThis.__AUTOLOADER_DEV__ = true;
     }
 
+    // A previous payload in this session may have left a closing line pending.
+    globalThis.__AUTOLOADER_FINISH__ = null;
+
     // Stage 1: CFS (FS elevation, gate and PM/FS handles).
     const fs = await runFs(input);
     // The winning-schedule record is gone with upstream's adaptive timing:
@@ -48,7 +51,12 @@ export async function run(input) {
         try {
             await kaihen.boot();
             await emitOk("AUTOLOADER: HEN: boot sequence complete");
-            await emitOk("AUTOLOADER: kaiHEN installation complete. You can close Civ7 now.");
+            // The attempt still has to verify user storage, clean up and print
+            // its summary. Hold the closing line for the end of the attempt, so
+            // the panel does not report "finished" while the run is working.
+            globalThis.__AUTOLOADER_FINISH__ = async function () {
+                await emitOk("AUTOLOADER: kaiHEN installation complete. You can close Civ7 now.");
+            };
         } catch (error) {
             await emitError("AUTOLOADER: HEN: auto failed: " +
                 (error && error.message ? error.message : error));
