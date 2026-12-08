@@ -98,7 +98,7 @@ const {
     readAllocationCounters,
 } = coreRuntime;
 
-const BASE_ATTEMPTS = 5;
+const BASE_ATTEMPTS = 7;
 /*
  * Diagnostic runs stop before PID promotion, so they never prove the exploit. Six attempts
  * provide a small sample for checking repeatability of the selected stopping stage; a
@@ -1347,6 +1347,20 @@ function decideNextShot(runControl, result) {
     }
 
     if (decision.action === "stop") {
+        /*
+         * The last rung reading short proves the array is intact, so re-firing
+         * the same aim is as safe as the two confirmations the lower rungs get.
+         * Only aiming longer is unsafe; retry the proven-safe aim twice before
+         * giving the session up.
+         */
+        if (plan.lastRungRetries === undefined)
+            plan.lastRungRetries = 2;
+        if (plan.lastRungRetries > 0) {
+            plan.lastRungRetries--;
+            return {action: "hold", message: "Safe shot read back short on " + shotLabel +
+                ": the last rung is retried instead of aiming longer (" +
+                plan.lastRungRetries + " retries left)."};
+        }
         return {action: "stop", message: "Safe shot read back short on " + shotLabel +
             " and no rung is left: every planned shape missed, so the wave stopped instead of " +
             "aiming longer. State is safe to restart."};
