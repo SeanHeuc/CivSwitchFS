@@ -387,10 +387,22 @@ export async function bootKaihen(fs) {
 
     if (original) {
         await fs.pmCommand("terminate", original);
-        await fs.waitMs(2500);
     }
 
-    await fs.openRoDmnt();
+    // The reference chain starts the replacement and terminates the original
+    // without a fixed settle; ro:dmnt appears as soon as the replacement is
+    // registered. Retry the service open instead of sleeping 2.5 s.
+    const deadline = Date.now() + 2500;
+    for (;;) {
+        try {
+            await fs.openRoDmnt();
+            break;
+        } catch (error) {
+            if (Date.now() >= deadline)
+                throw error;
+            await fs.waitMs(20);
+        }
+    }
     await fs.stage("KAIHEN BOOT: ro:dmnt is open");
     return await henBoot(fs);
 }
