@@ -159,13 +159,24 @@ export async function mapBootstrap(fs, files) {
         throw new Error("HEN: no heap source passed the type check");
     }
 
-    for (let i = 0; i < PAGE; i += 4) {
-        fs.write32(source + BigInt(NRO_SIZE + i), 0n);
+    for (let i = 0; i < PAGE; i += 8) {
+        fs.write64(source + BigInt(NRO_SIZE + i), 0n);
     }
-    for (let i = 0; i < image.length; i += 4) {
-        const word = (image[i] | (image[i + 1] << 8) |
-            (image[i + 2] << 16) | (image[i + 3] << 24)) >>> 0;
-        fs.write32(source + BigInt(i), BigInt(word));
+    // One write64 per 8 bytes instead of one write32 per 4: the loader's write
+    // is a per-call hop and the image is 0x12000 bytes, so this is 9k calls
+    // instead of 18k. Any 4-byte tail falls back to write32.
+    let at = 0;
+    for (; at + 8 <= image.length; at += 8) {
+        let word = 0n;
+        for (let j = 7; j >= 0; j--) {
+            word = (word << 8n) | BigInt(image[at + j]);
+        }
+        fs.write64(source + BigInt(at), word);
+    }
+    for (; at + 4 <= image.length; at += 4) {
+        const word = (image[at] | (image[at + 1] << 8) |
+            (image[at + 2] << 16) | (image[at + 3] << 24)) >>> 0;
+        fs.write32(source + BigInt(at), BigInt(word));
     }
     const bss = source + BigInt(NRO_SIZE);
     await fs.stage("HEN: nro source=0x" + source.toString(16) +
@@ -374,16 +385,40 @@ export async function prepareKaihen(fs) {
 // Boot stage: launch the RO title, start it, release the acquisition game,
 // open ro:dmnt, then install ldr:ro/HEN.  The primitives come from the FS
 // facade; this module owns the order and the kaiHEN parts.
+const ACQUISITION_TITLE = 0x0400000000000037n;
+
+// Wait until PM reports the RO title on the new pid. The old code slept a
+// flat 2.5 s after StartProcess; the process is usually registered within a
+// few hundred milliseconds, so poll and keep that sleep as the cap.
+async function waitForRoPid(fs, titleId, pid, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+
+    for (;;) {
+        const current = await fs.pmProcessId(titleId);
+
+        if (current === pid) {
+            return true;
+        }
+
+        if (Date.now() >= deadline) {
+            return false;
+        }
+
+        await fs.waitMs(50);
+    }
+}
+
 export async function bootKaihen(fs) {
     await fs.stage("KAIHEN BOOT: querying the acquisition process");
-    const original = await fs.pmProcessId(0x0400000000000037n);
+    const original = await fs.pmProcessId(ACQUISITION_TITLE);
     await fs.stage("KAIHEN BOOT: acquisition pid=" + original);
 
     const pid = await fs.launchRo(2);
     await fs.stage("KAIHEN BOOT: RO pid=" + pid);
 
     await fs.pmCommand("start", pid);
-    await fs.waitMs(2500);
+    const started = await waitForRoPid(fs, ACQUISITION_TITLE, pid, 2500);
+    await fs.stage("KAIHEN BOOT: RO on the title pid=" + started);
 
     if (original) {
         await fs.pmCommand("terminate", original);
