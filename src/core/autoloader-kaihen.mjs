@@ -175,23 +175,26 @@ export async function mapBootstrap(fs, files) {
     for (let i = 0; i < PAGE; i += 8) {
         fs.write64(source + BigInt(NRO_SIZE + i), 0n);
     }
-    // Copy the image with one native memcpy when the loader exposes the JS
-    // buffer's backing store; otherwise fall back to one write64 per 8 bytes
-    // (9k calls instead of the old 18k write32 calls), with a write32 tail.
-    if (!(typeof fs.copyBytes === "function" && fs.copyBytes(source, image))) {
-        let at = 0;
-        for (; at + 8 <= image.length; at += 8) {
-            let word = 0n;
-            for (let j = 7; j >= 0; j--) {
-                word = (word << 8n) | BigInt(image[at + j]);
-            }
-            fs.write64(source + BigInt(at), word);
+    // One write64 per 8 bytes instead of one write32 per 4: the loader's write
+    // is a per-call hop and the image is 0x12000 bytes, so this is ~9k calls
+    // instead of ~18k. Any 4-byte tail falls back to write32.
+    //
+    // Do not use get_backing_store() for a native memcpy here: on a real typed
+    // array it reads the base pointer at +0x30 as an 8-byte word whose high half
+    // is a neighbour field, landing 0x23b4_0000_0000 above the buffer. A memcpy
+    // from that address kills the process.
+    let at = 0;
+    for (; at + 8 <= image.length; at += 8) {
+        let word = 0n;
+        for (let j = 7; j >= 0; j--) {
+            word = (word << 8n) | BigInt(image[at + j]);
         }
-        for (; at + 4 <= image.length; at += 4) {
-            const word = (image[at] | (image[at + 1] << 8) |
-                (image[at + 2] << 16) | (image[at + 3] << 24)) >>> 0;
-            fs.write32(source + BigInt(at), BigInt(word));
-        }
+        fs.write64(source + BigInt(at), word);
+    }
+    for (; at + 4 <= image.length; at += 4) {
+        const word = (image[at] | (image[at + 1] << 8) |
+            (image[at + 2] << 16) | (image[at + 3] << 24)) >>> 0;
+        fs.write32(source + BigInt(at), BigInt(word));
     }
     const bss = source + BigInt(NRO_SIZE);
     await fs.stage("HEN: nro source=0x" + source.toString(16) +

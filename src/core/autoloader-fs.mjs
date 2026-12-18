@@ -4472,15 +4472,6 @@ export function createFsSession(input, ctx) {
         read32, read64, write32, write64, closeHandle,
         openSdCard, ipcListDirectory, ipcGetEntryType, ipcFreeSpace,
         readFileAll, readFileBytes, ensureDir, writeMarker,
-        // One native memcpy from a JS buffer's backing store, when the loader
-        // exposes it. Returns false so the caller can fall back to its own
-        // per-word writes.
-        copyBytes: (address, bytes) => {
-            if (typeof get_backing_store !== "function") return false;
-            runNativeCall(GADGET_MEMCPY, [BigInt(address),
-                get_backing_store(bytes), BigInt(bytes.length), 0n]);
-            return true;
-        },
         exportSmHandle, openSmService, startRoCommand, runRoCommandSync,
         sendIpcSync,
         readGateInfo, probeLoaderSession, findLoaderRoot, cloneLoaderRoot,
