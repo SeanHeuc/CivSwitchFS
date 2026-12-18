@@ -13,6 +13,9 @@ import {
 } from "./autoloader-ro-data.mjs";
 
 const DEV_MODE = () => globalThis.__AUTOLOADER_DEV__ === true;
+// kaiHEN releases differ: our fork puts the bootstrap at kaihen/bin/bootstrap.bin,
+// the upstream layout at kaihen/bootstrap.bin. Try the bin/ path first.
+const BOOTSTRAP_PATHS = ["/kaihen/bin/bootstrap.bin", "/kaihen/bootstrap.bin"];
 const PROD_PREFIXES = [
     "BUILD:", "KAIHEN PREP:", "DONOR: captured", "DONOR: /main source",
     "EVENT: qualified", "HANDOFF:",
@@ -4175,13 +4178,17 @@ export async function prepareKaihen(input) {
         const sd = await openSdCard(input.domainSession);
         let keepSd = false;
         try {
+            const bootstrapPath = BOOTSTRAP_PATHS.find(
+                path => ipcGetEntryType(sd, path).error === 0);
             const required = [
                 ["/hbmenu.nro", "hbmenu.nro"],
-                ["/kaihen/bootstrap.bin", "kaihen/bootstrap.bin"],
                 ["/kaihen/bin/hen/main", "kaihen/bin/hen/main"],
                 ["/kaihen/bin/game/main", "kaihen/bin/game/main"]
             ];
             const missing = [];
+            if (!bootstrapPath) {
+                missing.push("kaihen/bin/bootstrap.bin or kaihen/bootstrap.bin");
+            }
             for (const [path, label] of required) {
                 if (ipcGetEntryType(sd, path).error !== 0) {
                     missing.push(label);
@@ -4196,7 +4203,7 @@ export async function prepareKaihen(input) {
             await stage("KAIHEN PREP: required SD files are present");
 
             globalThis.__AUTOLOADER_HEN_FILES = {
-                bootstrap: readFileAll(sd, "/kaihen/bootstrap.bin").bytes,
+                bootstrap: readFileAll(sd, bootstrapPath).bytes,
                 hen: readFileAll(sd, "/kaihen/bin/hen/main").bytes,
                 game: readFileAll(sd, "/kaihen/bin/game/main").bytes
             };
@@ -4465,6 +4472,15 @@ export function createFsSession(input, ctx) {
         read32, read64, write32, write64, closeHandle,
         openSdCard, ipcListDirectory, ipcGetEntryType, ipcFreeSpace,
         readFileAll, readFileBytes, ensureDir, writeMarker,
+        // One native memcpy from a JS buffer's backing store, when the loader
+        // exposes it. Returns false so the caller can fall back to its own
+        // per-word writes.
+        copyBytes: (address, bytes) => {
+            if (typeof get_backing_store !== "function") return false;
+            runNativeCall(GADGET_MEMCPY, [BigInt(address),
+                get_backing_store(bytes), BigInt(bytes.length), 0n]);
+            return true;
+        },
         exportSmHandle, openSmService, startRoCommand, runRoCommandSync,
         sendIpcSync,
         readGateInfo, probeLoaderSession, findLoaderRoot, cloneLoaderRoot,

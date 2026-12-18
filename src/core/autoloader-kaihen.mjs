@@ -4,7 +4,7 @@
 // and the later HEN process handoff.  It consumes only the facade exported by
 // autoloader-fs.mjs, so the FS elevation path stays frozen.
 
-const BOOTSTRAP_PATH = "/kaihen/bootstrap.bin";
+const BOOTSTRAP_PATHS = ["/kaihen/bin/bootstrap.bin", "/kaihen/bootstrap.bin"];
 const HEN_PATH = "/kaihen/bin/hen/main";
 const GAME_PATH = "/kaihen/bin/game/main";
 const NRO_SIZE = 0x12000;
@@ -125,8 +125,21 @@ export async function readHenFiles(fs) {
         // prepareKaihen() fills this cache for the normal flow. Fill it here
         // too, so a manual henboot that runs before prepare does not read the
         // same three files from the SD card again.
+        let bootstrap = null;
+        let lastError = null;
+        for (const path of BOOTSTRAP_PATHS) {
+            try {
+                bootstrap = fs.readFileAll(sd, path).bytes;
+                break;
+            } catch (error) {
+                lastError = error;
+            }
+        }
+        if (!bootstrap) {
+            throw lastError || new Error("kaiHEN bootstrap not found on the SD card");
+        }
         const files = {
-            bootstrap: fs.readFileAll(sd, BOOTSTRAP_PATH).bytes,
+            bootstrap,
             hen: fs.readFileAll(sd, HEN_PATH).bytes,
             game: fs.readFileAll(sd, GAME_PATH).bytes
         };
@@ -162,21 +175,23 @@ export async function mapBootstrap(fs, files) {
     for (let i = 0; i < PAGE; i += 8) {
         fs.write64(source + BigInt(NRO_SIZE + i), 0n);
     }
-    // One write64 per 8 bytes instead of one write32 per 4: the loader's write
-    // is a per-call hop and the image is 0x12000 bytes, so this is 9k calls
-    // instead of 18k. Any 4-byte tail falls back to write32.
-    let at = 0;
-    for (; at + 8 <= image.length; at += 8) {
-        let word = 0n;
-        for (let j = 7; j >= 0; j--) {
-            word = (word << 8n) | BigInt(image[at + j]);
+    // Copy the image with one native memcpy when the loader exposes the JS
+    // buffer's backing store; otherwise fall back to one write64 per 8 bytes
+    // (9k calls instead of the old 18k write32 calls), with a write32 tail.
+    if (!(typeof fs.copyBytes === "function" && fs.copyBytes(source, image))) {
+        let at = 0;
+        for (; at + 8 <= image.length; at += 8) {
+            let word = 0n;
+            for (let j = 7; j >= 0; j--) {
+                word = (word << 8n) | BigInt(image[at + j]);
+            }
+            fs.write64(source + BigInt(at), word);
         }
-        fs.write64(source + BigInt(at), word);
-    }
-    for (; at + 4 <= image.length; at += 4) {
-        const word = (image[at] | (image[at + 1] << 8) |
-            (image[at + 2] << 16) | (image[at + 3] << 24)) >>> 0;
-        fs.write32(source + BigInt(at), BigInt(word));
+        for (; at + 4 <= image.length; at += 4) {
+            const word = (image[at] | (image[at + 1] << 8) |
+                (image[at + 2] << 16) | (image[at + 3] << 24)) >>> 0;
+            fs.write32(source + BigInt(at), BigInt(word));
+        }
     }
     const bss = source + BigInt(NRO_SIZE);
     await fs.stage("HEN: nro source=0x" + source.toString(16) +
@@ -416,13 +431,14 @@ export async function bootKaihen(fs) {
     const pid = await fs.launchRo(2);
     await fs.stage("KAIHEN BOOT: RO pid=" + pid);
 
-    await fs.pmCommand("start", pid);
-    const started = await waitForRoPid(fs, ACQUISITION_TITLE, pid, 2500);
-    await fs.stage("KAIHEN BOOT: RO on the title pid=" + started);
-
+    // Seedsow order: the stock RO must be gone before the replacement starts,
+    // or the duplicate ldr:ro registration faults the console.
     if (original) {
         await fs.pmCommand("terminate", original);
     }
+    await fs.pmCommand("start", pid);
+    const started = await waitForRoPid(fs, ACQUISITION_TITLE, pid, 2500);
+    await fs.stage("KAIHEN BOOT: RO on the title pid=" + started);
 
     // The reference chain starts the replacement and terminates the original
     // without a fixed settle; ro:dmnt appears as soon as the replacement is
