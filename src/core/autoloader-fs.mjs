@@ -978,6 +978,45 @@ async function restoreGate(input, gate, event, row, originalWait) {
     return after;
 }
 
+// After the CodeFS swap the Loader reads the launched process through the
+// swapped CodeFS in a burst. Restoring the gate with a request still queued
+// leaves the shared Loader session permanently Busy, so drain to quiet first.
+async function drainLoaderRequests(gate, event, readiness) {
+    if (!readiness || !readiness.handle) {
+        return 0;
+    }
+
+    let drained = 0;
+    for (let drain = 0; drain < 200; drain++) {
+        let queued = false;
+        try {
+            queued = waitEventZero(readiness.handle) === 0;
+        } catch (error) {
+            break;
+        }
+
+        if (!queued) {
+            if (drained > 0) {
+                await stage("HANDOFF: drained " + drained +
+                    " queued request(s)");
+            }
+            return drained;
+        }
+
+        clearEvent(event.write);
+        signalEvent(event.write);
+        call_rop(sdkBase() + 0x137100n, 100000000n);
+        clearEvent(event.write);
+        call_rop(sdkBase() + 0x137100n, 100000000n);
+        await waitMs(20);
+        drained++;
+    }
+
+    await stage("HANDOFF: drain hit cap after " + drained +
+        " queued request(s)");
+    return drained;
+}
+
 // Scan the domain table for the rows of one domain.
 //
 // The table's capacity is 0x4000 entries, so the full sweep is 0x4000 * 0x30
@@ -1428,8 +1467,8 @@ function _createEventPair() {
         read: Number(read32(out + 8n)) >>> 0};
 }
 
-async function gateParkEvent(input, event) {
-    const gate = await readGateInfo(input);
+async function gateParkEvent(input, event, gateOverride = null) {
+    const gate = gateOverride || await readGateInfo(input);
     const row = gate.row;
 
     if (row.state !== 1 || !gate.waiters.includes(row.parent)) {
@@ -1649,7 +1688,14 @@ async function launchLoop(input, wantedMount = 2) {
 
     const event = {handle: notifier.handle, read: notifier.eventRead,
         write: notifier.eventWrite};
-    const gate = await gateParkEvent(input, event);
+    const preGate = await readGateInfo(input);
+    const readiness = await exportSmHandle(input, notifier, preGate.row.receive);
+
+    if (!readiness || !readiness.handle) {
+        throw new Error("could not export the loader readiness handle");
+    }
+
+    const gate = await gateParkEvent(input, event, preGate);
     const row = gate.row;
     const originalWait = globalThis.__GATE.originalWait;
     const packet = allocPage(0x2000);
@@ -1800,6 +1846,7 @@ async function launchLoop(input, wantedMount = 2) {
         }
     } finally {
         try {
+            await drainLoaderRequests(gate, event, readiness);
             await restoreGate(input, gate, event, row, originalWait);
         } finally {
             delete globalThis.__GATE;
@@ -1823,6 +1870,13 @@ async function launchLoop(input, wantedMount = 2) {
         await waitMs(25);
     }
     closeRawThread(worker.handle);
+
+    if (readiness && readiness.handle) {
+        try {
+            closeHandle(readiness.handle);
+        } catch (error) { /* best effort */ }
+    }
+
     const magic = bytesToHex([cu8(packet + 0x10n), cu8(packet + 0x11n),
         cu8(packet + 0x12n), cu8(packet + 0x13n)]);
     const result = cu32(packet + 0x18n);
