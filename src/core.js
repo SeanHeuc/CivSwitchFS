@@ -3012,8 +3012,9 @@ function createAttemptStatusMessage(attemptState, executionError, trackingEnded)
         /*
          * fspSrv and the candidate storage are the retained endpoint that
          * kaiHEN consumes; they are never cleanup targets on this path. Only
-         * the temporary cleanup matters, and the reserved /hole fallback is
-         * authoritative when the primary save session died after kaiHEN boot.
+         * the temporary cleanup matters, and the reserved /hole fallback
+         * remains the authoritative result if the primary cleanup cannot
+         * answer.
          */
         const temporarySafetyVerified = attemptState.holeAbsentVerified &&
             (attemptState.lightCleanupVerified ||

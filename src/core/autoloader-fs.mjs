@@ -56,6 +56,7 @@ const {
     closeRawThread,
     launchRawWorker,
     waitRawThread,
+    cloneFsSession,
     cloneObject,
     closeHandle,
     IPC_SEND_DISPATCHER,
@@ -1176,7 +1177,13 @@ function convertToDomain(handle) {
     prepPacket(packet, 5, 8, []);
     write32(packet + 0x10n, 0x49434653n);
     write32(packet + 0x18n, 0n);
-    sendIPC(handle, packet);
+    const transport = Number(sendIPC(handle, packet)) >>> 0;
+
+    if (transport) {
+        throw new Error("ConvertToDomain transport=0x" +
+        transport.toString(16));
+    }
+
     const reply = cmifReply(packet);
 
     if (reply.result) {
@@ -1355,16 +1362,43 @@ async function captureDonor(input) {
         return globalThis.__AUTOLOADER_DONOR;
     }
 
-    const root = convertToDomain(input.savedHandle);
-    const entry = Number(input.domainLayout.table) + (root - 1) * 0x30;
-    const bytes = await input.readFsMemory(entry, 0x30, "donor capture");
-    const object = readU64(bytes, 0x20);
-    const vptr = readU64(await input.readFsMemory(object, 8, "donor vptr"), 0);
-    const donor = {root, entry, domain: readU64(bytes, 0x18),
-        object, metadata: readU64(bytes, 0x28), vptr};
+    // ConvertToDomain is one-way: afterwards the session only speaks domain
+    // IPC. The primary savedHandle must stay a plain IFileSystem session for
+    // the final /hole delete + commit (the reference chain likewise keeps a
+    // dedicated converted donor session and uses a fresh save clone for
+    // cleanup). Convert our own save clone and keep it open so the donor
+    // image's domain entry stays alive.
+    const donorSession = cloneFsSession(input.savedHandle);
+
+    if (!donorSession) {
+        throw new Error("could not clone save filesystem for donor capture");
+    }
+
+    let donor;
+
+    try {
+        const root = convertToDomain(donorSession);
+
+        if (!root || root > 0x4000) {
+            throw new Error("donor domain id out of range: 0x" +
+                root.toString(16));
+        }
+
+        const entry = Number(input.domainLayout.table) + (root - 1) * 0x30;
+        const bytes = await input.readFsMemory(entry, 0x30, "donor capture");
+        const object = readU64(bytes, 0x20);
+        const vptr = readU64(await input.readFsMemory(object, 8, "donor vptr"), 0);
+        donor = {root, entry, domain: readU64(bytes, 0x18),
+            object, metadata: readU64(bytes, 0x28), vptr,
+            handle: donorSession};
+    } catch (error) {
+        closeHandle(donorSession);
+        throw error;
+    }
+
     globalThis.__AUTOLOADER_DONOR = donor;
-    await stage("DONOR: captured root=" + root + " entry=0x" +
-        entry.toString(16) + " object=0x" + donor.object.toString(16) +
+    await stage("DONOR: captured root=" + donor.root + " entry=0x" +
+        donor.entry.toString(16) + " object=0x" + donor.object.toString(16) +
         " metadata=0x" + donor.metadata.toString(16));
     return donor;
 }
