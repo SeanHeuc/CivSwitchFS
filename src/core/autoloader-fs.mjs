@@ -297,6 +297,31 @@ function ipcFileRead(file, offset, size) {
     return bytes;
 }
 
+function fileSize(fs, path) {
+    const file = ipcOpenFile(fs, path, 1);
+
+    if (!file) {
+        throw new Error("OpenFile " + path + " failed");
+    }
+
+    try {
+        const cmd = simpleCmd(file, 4);
+
+        if (cmd.reply.result) {
+            throw new Error("GetSize " + path + " result=0x" +
+                Number(cmd.reply.result).toString(16));
+        }
+
+        const size = Number(read64(cmd.packet + BigInt(cmd.reply.data)));
+        if (!Number.isSafeInteger(size) || size < 0) {
+            throw new Error("GetSize " + path + " invalid size");
+        }
+        return size;
+    } finally {
+        closeHandle(file);
+    }
+}
+
 function readFileAll(fs, path) {
     const file = ipcOpenFile(fs, path, 1);
 
@@ -1056,6 +1081,63 @@ async function domainEntries(input, domain, match) {
     return rows;
 }
 
+// Walk a domain's live entry list through the sentinel at domain+0x20.
+// Every entry is 0x30 bytes; validation rejects a corrupt or cyclic list.
+async function domainListEntries(input, domain) {
+    const table = Number(input.domainLayout.table);
+    if (!table) {
+        throw new Error("missing domain table");
+    }
+
+    const sentinel = domain + 0x20;
+    const head = await input.readFsMemory(sentinel, 8, "domain list head");
+    let at = readU64(head, 0);
+    const rows = [];
+    const seen = new Set();
+
+    while (at && at !== sentinel) {
+        if (rows.length >= 128 || at < table ||
+            at >= table + 0x4000 * 0x30 ||
+            (at - table) % 0x30 !== 0 || seen.has(at)) {
+            throw new Error("domain list left the verified entry table");
+        }
+
+        seen.add(at);
+        const bytes = await input.readFsMemory(at, 0x30, "domain entry");
+        if (readU64(bytes, 0x18) !== domain) {
+            throw new Error("domain entry owner changed");
+        }
+
+        const object = readU64(bytes, 0x20);
+        if (object) {
+            rows.push({entry: at, object, metadata: readU64(bytes, 0x28)});
+        }
+        at = readU64(bytes, 0);
+    }
+
+    return rows;
+}
+
+// Launch-path read of a domain's entries: fast linked-list walk, with the
+// full table scan kept as a fallback if the list invariants do not hold.
+async function launchDomainEntries(input, domain, match) {
+    let rows;
+
+    try {
+        rows = await domainListEntries(input, domain);
+    } catch (error) {
+        await stage("LOOP: domain list fallback (" + error.message + ")");
+        return await domainEntries(input, domain, match);
+    }
+
+    if (typeof match === "function") {
+        const hit = rows.find(match);
+        return hit ? [hit] : [];
+    }
+
+    return rows;
+}
+
 function domainEntriesCore(domain) {
     const sentinel = domain + 0x20;
     let at = cu64(sentinel);
@@ -1607,7 +1689,7 @@ async function _launchEvent(input) {
             call_rop(sdkBase() + 0x137100n, 100000000n);
             await stage("EVENT: wake " + step + " b");
             await waitMs(20);
-            const rows = await domainEntries(input, gate.targetDomain,
+            const rows = await launchDomainEntries(input, gate.targetDomain,
                 r => r.object !== gate.targetObject &&
                     r.metadata === donor.metadata);
             await stage("EVENT: wake " + step + " rows=" + rows.length);
@@ -1763,7 +1845,7 @@ async function launchLoop(input, wantedMount = 2) {
 
             if (targetMount) {
                 mounts++;
-                beforeRows = await domainEntries(input, gate.targetDomain);
+                beforeRows = await launchDomainEntries(input, gate.targetDomain);
                 await stage("LOOP: mount " + mounts + " before=" +
                     beforeRows.map(r => "0x" + r.object.toString(16) +
                         "@0x" + r.entry.toString(16) + "/m0x" +
@@ -1780,7 +1862,7 @@ async function launchLoop(input, wantedMount = 2) {
                 continue;
             }
 
-            const rows = await domainEntries(input, gate.targetDomain);
+            const rows = await launchDomainEntries(input, gate.targetDomain);
             const addedRows = rows.filter(a => !beforeRows.some(b =>
                 b.entry === a.entry && b.object === a.object));
             await stage("LOOP: mount " + mounts + " after=" +
@@ -1968,7 +2050,7 @@ async function launchFinish(input) {
         throw new Error("PM launch failed 0x" + launchResult.toString(16));
     }
 
-    const rows = await domainEntries(input, L.gate.targetDomain,
+    const rows = await launchDomainEntries(input, L.gate.targetDomain,
         r => r.object !== L.gate.targetObject &&
             r.metadata === L.donor.metadata);
     await stage("FINISH: rows=" + rows.length + " " + rows.map(r =>
@@ -4258,8 +4340,8 @@ export async function prepareKaihen(input) {
 
             globalThis.__AUTOLOADER_HEN_FILES = {
                 bootstrap: readFileAll(sd, bootstrapPath).bytes,
-                hen: readFileAll(sd, "/kaihen/bin/hen/main").bytes,
-                game: readFileAll(sd, "/kaihen/bin/game/main").bytes
+                hen: {length: fileSize(sd, "/kaihen/bin/hen/main")},
+                game: {length: fileSize(sd, "/kaihen/bin/game/main")}
             };
             globalThis.__AUTOLOADER_SD = sd;
             keepSd = true;
@@ -4525,7 +4607,7 @@ export function createFsSession(input, ctx) {
         allocPage, prepPacket, sendIPC, cmifReply,
         read32, read64, write32, write64, closeHandle,
         openSdCard, ipcListDirectory, ipcGetEntryType, ipcFreeSpace,
-        readFileAll, readFileBytes, ensureDir, writeMarker,
+        readFileAll, readFileBytes, fileSize, ensureDir, writeMarker,
         exportSmHandle, openSmService, startRoCommand, runRoCommandSync,
         sendIpcSync,
         readGateInfo, probeLoaderSession, findLoaderRoot, cloneLoaderRoot,

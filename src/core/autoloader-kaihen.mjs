@@ -140,8 +140,8 @@ export async function readHenFiles(fs) {
         }
         const files = {
             bootstrap,
-            hen: fs.readFileAll(sd, HEN_PATH).bytes,
-            game: fs.readFileAll(sd, GAME_PATH).bytes
+            hen: {length: fs.fileSize(sd, HEN_PATH)},
+            game: {length: fs.fileSize(sd, GAME_PATH)}
         };
         globalThis.__AUTOLOADER_HEN_FILES = files;
         return files;
