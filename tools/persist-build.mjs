@@ -3,10 +3,11 @@
 import {createHash} from "node:crypto";
 import {deflateRawSync, inflateRawSync} from "node:zlib";
 import {mkdir, readFile, writeFile} from "node:fs/promises";
+import {createContext, runInContext} from "node:vm";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import esbuild from "esbuild";
-import {buildPayload, ROOT} from "./bundle.mjs";
+import {buildPayload, normalizeRelayHost, normalizeRelayPort, ROOT} from "./bundle.mjs";
 
 const PROFILE = "civ7-sdk-19f22ec5";
 const sha256 = value => createHash("sha256").update(value).digest("hex");
@@ -14,7 +15,7 @@ const sha256 = value => createHash("sha256").update(value).digest("hex");
 // accounted for by a patch listed below, so a change to vendored code is always
 // a deliberate entry in this file rather than a silent edit.
 const CORE_SHA256_UPSTREAM =
-    "a22ca2f93b7fd7f7083df8ca42158e69f990acac9a397bfef58470558caa7df5";
+    "8cd5d68b913228cfe0f6729c77ad8dd6d6aef685490fb7811df5a6c5dda72449";
 // persist/core.js is not vendored from anywhere: it lives in this repository's
 // `ui` branch, and git is its history. This hash is only an integrity check --
 // it makes a merge or an accidental edit fail at build time instead of shipping
@@ -26,7 +27,7 @@ const TEMPLATE_SHA256 =
 const DECODER_SHA256 =
     "2c02d3c9f9a6db1f30c58deb50b8e50a7e1f18f10e86ee4e20da13de7c805f5a";
 const MAX_LOADER_BYTES = 500_000;
-const MAX_STAGE_BYTES = 200_000;
+const MAX_STAGE_BYTES = 256_000;
 const BOOTSTRAP_ANCHOR = "            let setupFails = 0;";
 // Where the panel bundle is spliced in. Must sit ABOVE the first call to
 // installLog()/mountAutoloaderUI() in persist/core.js, or those calls run
@@ -41,11 +42,20 @@ const USERLAND_LIB = path.join(ROOT, "..", "..", "packages", "userland", "lib");
 // read the version and the mode without inflating anything. 16000 is
 // Civ-Autoloader 1.6.0 beta; later releases raise it.
 const SAVE_MARKER_VERSION = 16000;
+// The save trigger embeds the stage as HTML-escaped text, not hex. Keep the
+// Z85 alphabet free of '<' and '&' so the encoded blob needs no escaping at all.
+const Z85_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?_,>()[]{}@%$#";
+const Z85_DECODER = "function Z85(s){var A=" + JSON.stringify(Z85_ALPHABET) +
+    ",m={},i,o=[],v;for(i=0;i<85;i++)m[A[i]]=i;" +
+    "for(i=0;i<s.length;i+=5){v=(((m[s[i]]*85+m[s[i+1]])*85+m[s[i+2]])*85+m[s[i+3]])*85+m[s[i+4]];" +
+    "o.push(v>>>24&255,v>>>16&255,v>>>8&255,v&255)}return o}";
 
 export async function buildPersistentImage(options = {}) {
     const debugPayload = options.debugPayload === true;
     const minifyPayload = options.minifyPayload === true;
     const debugUi = options.debugUi === true;
+    const relayHost = options.relayHost || "";
+    const relayPort = options.relayPort || 0;
 
     if (debugPayload && minifyPayload) {
         throw new Error("Choose either --debug-payload or --minify-payload");
@@ -101,7 +111,20 @@ export async function buildPersistentImage(options = {}) {
 
     // Declared here: it is injected into the standalone before the panel, and
     // used again below to build the save stage.
-    const decoder = decoderMatch[1];
+    let decoder = withZ85Decoder(decoderMatch[1]);
+
+    if (minifyPayload) {
+        const minified = await esbuild.transform(decoder, {
+            loader: "js",
+            target: "es2020",
+            minifyWhitespace: true,
+            minifyIdentifiers: true,
+            minifySyntax: true,
+            charset: "ascii",
+            legalComments: "none"
+        });
+        decoder = minified.code;
+    }
     // The standalone is the first thing stage two runs, so it carries the
     // banner: version from packages/userland/version.json (one source for both
     // stages), stamp from the firmware build so both stages agree.
@@ -113,10 +136,13 @@ export async function buildPersistentImage(options = {}) {
         "var __CIV_BUILD_UTC__ = " + JSON.stringify(buildStamp) + ";\n" +
         "var __CIV_DEBUG_UI__ = " + (debugUi === true) + ";\n";
 
-    const [payload, panelPrelude] = await Promise.all([
+    const [built, panelPrelude] = await Promise.all([
         buildPayload({
             debug: debugPayload,
             minifyIdentifiers: minifyPayload,
+            relayHost: relayHost,
+            relayPort: relayPort,
+            forceVerbose: relayHost !== "",
             // Recorded in the payload's first log line, so a transcript says
             // which build it came from.
             profile: options.manualPayload === true
@@ -124,6 +150,20 @@ export async function buildPersistentImage(options = {}) {
         }),
         buildPanelPrelude()
     ]);
+    let payload = built.payload;
+
+    if (minifyPayload) {
+        const minified = await esbuild.transform(payload, {
+            loader: "js",
+            target: "es2020",
+            minifyWhitespace: true,
+            minifyIdentifiers: true,
+            minifySyntax: true,
+            charset: "ascii",
+            legalComments: "none"
+        });
+        payload = minified.code;
+    }
     const visualCore = injectPersistedVisuals(core, panelPrelude,
                                               identity + decoder);
     // The panel is what stage two draws. Two separate ways this has failed:
@@ -143,7 +183,7 @@ export async function buildPersistentImage(options = {}) {
             mountCallAt + ". Check buildPanelPrelude() and PANEL_ANCHOR.");
     }
 
-    const assembled = injectPayload(visualCore, payload.payload,
+    const assembled = injectPayload(visualCore, payload,
                                     options.manualPayload === true);
 
     if (options.manualPayload === true) {
@@ -152,7 +192,7 @@ export async function buildPersistentImage(options = {}) {
         // failed with ENOENT; create it here first.
         await mkdir(outputDir, {recursive: true});
         const manualPath = path.join(outputDir, "tcp-payload.js");
-        await writeFile(manualPath, payload.payload, "ascii");
+        await writeFile(manualPath, payload, "ascii");
         console.log("manual payload written: " + manualPath);
     }
 
@@ -174,8 +214,8 @@ export async function buildPersistentImage(options = {}) {
         throw new Error("Stage compression round-trip failed");
     }
 
-    const encoded = compressed.toString("base64");
-    const decodeExpression = "str(inflate(B64(" + JSON.stringify(encoded) + ")))";
+    const encoded = encodeZ85(compressed);
+    const decodeExpression = "str(inflate(Z85(" + JSON.stringify(encoded) + ")))";
     // The marker sits before the licence blocks so it is the first thing an
     // installer sees after the profile line, and it stays outside the
     // compressed payload on purpose.
@@ -192,10 +232,19 @@ export async function buildPersistentImage(options = {}) {
         decoder + "\neval(" + decodeExpression + ");\n";
     const stageBytes = Buffer.from(stage, "ascii");
 
-    // oxlint-disable-next-line no-control-regex -- ASCII-only payload check
+    verifyStageDecode(stage, standalone);
+
+    // The ASCII range check is the whole point here: the stage has to stay pure ASCII.
+    // A raw text node also preserves the stage only when it has no NUL or CR.
+    // oxlint-disable-next-line no-control-regex
     if (!/^[\x00-\x7f]*$/.test(stage) || stageBytes.length > MAX_STAGE_BYTES) {
         throw new Error(
-            "Persistent image too large or contains non-ASCII characters");
+            "Persistent image too large (" + stageBytes.length + " > " +
+            MAX_STAGE_BYTES + ") or contains non-ASCII characters");
+    }
+
+    if (/[\0\r]/.test(stage)) {
+        throw new Error("Persistent image contains a control character");
     }
 
     const image = {
@@ -314,10 +363,53 @@ export async function buildPersistentImage(options = {}) {
     }
 
     console.log(`Persistent image: ${image.bytes} bytes; bootstrap: ` +
-        `${Buffer.byteLength(bootstrapText)} bytes; payload: ${payload.bytes}` +
+        `${Buffer.byteLength(bootstrapText)} bytes; payload: ${Buffer.byteLength(payload)}` +
         ` bytes (${payloadMode}).`
     );
     return {image, standalone, bootstrap: bootstrapText, manifest};
+}
+
+function withZ85Decoder(decoder) {
+    const start = decoder.indexOf("function B64(s){");
+    const end = decoder.indexOf("return out;\n}", start);
+
+    if (start < 0 || end < 0) {
+        throw new Error("Stage B64 decoder not found");
+    }
+
+    return decoder.slice(0, start) + Z85_DECODER +
+        decoder.slice(end + "return out;\n}".length);
+}
+
+function encodeZ85(bytes) {
+    const padding = (4 - (bytes.length % 4)) % 4;
+    const padded = padding === 0 ? bytes : Buffer.concat([bytes, Buffer.alloc(padding)]);
+    let encoded = "";
+
+    for (let offset = 0; offset < padded.length; offset += 4) {
+        let value = padded.readUInt32BE(offset);
+        const chars = new Array(5);
+
+        for (let index = 4; index >= 0; index--) {
+            chars[index] = Z85_ALPHABET[value % 85];
+            value = Math.floor(value / 85);
+        }
+
+        encoded += chars.join("");
+    }
+
+    return encoded;
+}
+
+function verifyStageDecode(stage, standalone) {
+    const context = createContext({});
+
+    runInContext("var __decoded;eval=function(source){__decoded=source;};", context);
+    runInContext(stage, context, {timeout: 30000});
+
+    if (context.__decoded !== standalone) {
+        throw new Error("Stage decode round-trip failed");
+    }
 }
 
 function standaloneEntry(payload) {
@@ -414,9 +506,16 @@ function injectPersistedVisuals(core, panelPrelude, decoder) {
     );
 }
 
-function injectPayload(core, payload, manualPayload) {
-    if (core.split(BOOTSTRAP_ANCHOR).length !== 2) {
-        throw new Error("Bootstrap CivSwitch non reconnu: anchor ambiguous");
+/*
+ * The payload is spliced in by index. A string replacement would substitute the `$&`, `$'`,
+ * `$$` and dollar-backtick patterns in the replacement, and a minified payload can carry them:
+ * the identifier `$` ANDed without spaces prints as `$&0xffffffffn`.
+ */
+export function injectPayload(core, payload, manualPayload = false) {
+    const parts = core.split(BOOTSTRAP_ANCHOR);
+
+    if (parts.length !== 2) {
+        throw new Error("Bootstrap CivSwitch non reconnu: payload anchor is ambiguous");
     }
 
     if (manualPayload) {
@@ -432,8 +531,8 @@ function injectPayload(core, payload, manualPayload) {
 
     // The persistent save is offline: after the autoloader finishes, do not
     // fall through to the TCP loader's "network down" wait loop.
-    return core.replace(BOOTSTRAP_ANCHOR,
-                        standaloneEntry(payload) + "\n            return;\n" + BOOTSTRAP_ANCHOR);
+    return parts[0] + standaloneEntry(payload) + "\n            return;\n" +
+        BOOTSTRAP_ANCHOR + parts[1];
 }
 
 function licenseBlock(label, license) {
@@ -450,7 +549,9 @@ function readOptions(args) {
         minifyPayload: true,
         minifySpecified: false,
         manualPayload: false,
-        debugUi: process.env.CIV_DEBUG_UI === "1"
+        debugUi: process.env.CIV_DEBUG_UI === "1",
+        relayHost: "",
+        relayPort: 0
     };
     for (let index = 0; index < args.length; index++) {
         const arg = args[index];
@@ -474,6 +575,34 @@ function readOptions(args) {
         if (arg === "--minify-payload") {
             options.minifyPayload = true;
             options.minifySpecified = true;
+            continue;
+        }
+
+        if (arg === "--no-minify-payload") {
+            options.minifyPayload = false;
+            options.minifySpecified = true;
+            continue;
+        }
+
+        if (arg === "--relay") {
+            const value = args[++index];
+
+            if (!value) {
+                throw new Error("Missing value for --relay: the IPv4 address of this machine");
+            }
+
+            options.relayHost = normalizeRelayHost(value);
+            continue;
+        }
+
+        if (arg === "--relay-port") {
+            const value = args[++index];
+
+            if (!value) {
+                throw new Error("Missing value for --relay-port");
+            }
+
+            options.relayPort = normalizeRelayPort(value);
             continue;
         }
 
@@ -503,12 +632,12 @@ function readOptions(args) {
         throw new Error(`Unknown option: ${arg}`);
     }
 
-    if (options.debugPayload && !options.minifySpecified) {
-        options.minifyPayload = false;
-    }
+    if (options.debugPayload) {
+        if (options.minifySpecified) {
+            throw new Error("Choose either --debug-payload or --minify-payload");
+        }
 
-    if (options.debugPayload && options.minifyPayload) {
-        throw new Error("Choose either --debug-payload or --minify-payload");
+        options.minifyPayload = false;
     }
 
     return options;

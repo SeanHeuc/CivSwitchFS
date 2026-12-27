@@ -156,6 +156,29 @@ assert.match(verboseAlias, /most frequent rejection=window not qualified/);
 assert.match(verboseAlias, /frequent failures=window not qualified 6/);
 assert.match(verboseAlias, /failed steps=4 \(window not qualified, 5 tries\)/);
 
+assert.match(formatAliasResult({
+    aliasInstalled: false,
+    copyStepsCompleted: 4,
+    copyStepsExpected: 7,
+    copyWavesTotal: 4,
+    workerStateSafe: true,
+    copyFailureCounts: {"reservation-failed": 1},
+    copyFailureReason: "reservation-failed",
+    copyStepFailures: [{step: 5, reason: "reservation-failed", attempts: 1, groupAttempts: 3}]
+}), /failed steps=5 \(reservation failed, 1 tries, 3 group tries\)/);
+
+/* One group per wave is not a group retry: the suffix only appears on extra group tries. */
+assert.match(formatAliasResult({
+    aliasInstalled: false,
+    copyStepsCompleted: 2,
+    copyStepsExpected: 7,
+    copyWavesTotal: 4,
+    workerStateSafe: true,
+    copyFailureCounts: {"window-not-qualified": 1},
+    copyFailureReason: "window-not-qualified",
+    copyStepFailures: [{step: 3, reason: "window-not-qualified", attempts: 2, groupAttempts: 2}]
+}), /failed steps=3 \(window not qualified, 2 tries\)/);
+
 assert.match(formatAliasPrefixProbe({
     found: true, block: 3, scanned: 4, blocks: 10, offset: 0x2410,
     delta: 0xd0, descriptors: 1, bytes: "000040010000000041414141414141410100"
