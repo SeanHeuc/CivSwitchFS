@@ -300,6 +300,20 @@ function ipcOpenFile(handle, path, mode) {
     return (reply.result === 0 && reply.moves.length) ? reply.moves[0] : 0;
 }
 
+// IFileSystem DeleteFile (cmd 1) with the transport/result pair (the kaihen
+// donor wipe in steps/cleanup.mjs goes through this).
+function ipcDeleteFileChecked(handle, path) {
+    var pathBuf = allocPage(0x1000);
+    var pkt = allocPage(0x2000);
+    writeStr(pathBuf, path);
+    prepPacket(pkt, (4 | (1 << 16)) >>> 0, 8, []);
+    writeXDesc(pkt, 8, pathBuf, path.length + 1);
+    write32(pkt + 0x10n, 0x49434653n);
+    write32(pkt + 0x18n, 1n);
+    var transport = Number(sendIPC(handle, pkt)) >>> 0;
+    return {transport, result: transport === 0 ? cmifReply(pkt).result : null};
+}
+
 // DeleteDirectoryRecursively (cmd 4).
 function ipcDeleteDirectoryRecursivelyChecked(handle, path, mark) {
     var pathBuf = allocPage(0x1000);

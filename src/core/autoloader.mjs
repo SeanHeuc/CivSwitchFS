@@ -1,13 +1,19 @@
-// CivSwitchFS autoloader entry point.
+// Civ-Autoloader entry point for the CivSwitchFS follow-up stage.
 //
-// Modules are listed in one place.  The FS module owns the promotion,
-// notifier/PM/FS handles, gate restore, and RO launch.  The kaiHEN module
-// consumes its facade for SD/bootstrap/ldr:ro/HEN work.
-import {runFs} from "./autoloader-fs.mjs";
+// Core promotion publishes the retained session in `globalThis.fsKaihen`.
+// This module re-arms the endpoint from that snapshot, prepares kaiHEN on the
+// SD card, launches the RO frontend and runs the bootstrap. A failure before
+// HEN startup retires the retained endpoint and closes the chain's handles; a
+// verified startup leaves the endpoint live for HEN and, unless disabled,
+// closes Civilization VII cleanly through nn::oe::ExitApplication.
+import {
+    openFsKaihenInput,
+    runFs,
+    retireFsKaihenEndpoint,
+    closeAutoloaderHandles
+} from "./autoloader-fs.mjs";
 import {createKaihen} from "./autoloader-kaihen.mjs";
 import {emitError, emitInfo, emitOk} from "./logger.mjs";
-
-
 
 const CONFIG = {
     modules: ["fs", "kaihen"],
@@ -19,73 +25,82 @@ const CONFIG = {
     devMode: false
 };
 
-export async function run(input) {
+function errorText(error) {
+    return error && error.message ? error.message : String(error);
+}
+
+export async function run() {
     const dev = CONFIG.devMode || globalThis.__CIVSWITCH_DEV__ === true;
 
-    if (dev) {
-        globalThis.__AUTOLOADER_DEV__ = true;
-    }
+    globalThis.__AUTOLOADER_DEV__ = dev;
 
-    // A previous payload in this session may have left a closing line pending.
     globalThis.__AUTOLOADER_FINISH__ = null;
 
-    // Stage 1: CFS (FS elevation, gate and PM/FS handles).
-    const fs = await runFs(input);
-    // The winning-schedule record is gone with upstream's adaptive timing:
-    // the wave is deterministic now, so there is no schedule to remember.
-    const kaihen = createKaihen(fs);
-    // Stage 2: prepare kaiHEN (SD layout, cached HEN files, RO donor).
-    // A missing SD card or a missing kaiHEN file must not kill the FS bridge;
-    // report it on screen and keep the session alive.
+    let input = null;
+    let fs = null;
     let prepared = false;
+    let success = false;
+
     try {
-        await kaihen.prepare();
-        prepared = true;
-    } catch (error) {
-        await emitError("AUTOLOADER: kaiHEN prepare failed: " +
-            (error && error.message ? error.message : error));
-    }
+        input = await openFsKaihenInput();
+        fs = await runFs(input);
+        const kaihen = createKaihen(fs);
 
-    if (prepared && CONFIG.modules.includes("kaihen") &&
-        CONFIG.kaihenAuto && !dev) {
         try {
-            await kaihen.boot();
-            await emitOk("AUTOLOADER: HEN: boot sequence complete");
-            // The attempt still has to verify user storage, clean up and print
-            // its summary. Hold the closing line for the end of the attempt, so
-            // the panel does not report "finished" while the run is working.
-            globalThis.__AUTOLOADER_FINISH__ = async function () {
-                await emitOk("AUTOLOADER: kaiHEN installation complete. You can close Civ7 now.");
-            };
+            await kaihen.prepare();
+            prepared = true;
         } catch (error) {
-            await emitError("AUTOLOADER: HEN: auto failed: " +
-                (error && error.message ? error.message : error));
+            await emitError("AUTOLOADER: kaiHEN prepare failed: " + errorText(error));
         }
-    } else if (dev) {
-        await emitInfo("AUTOLOADER: dev mode; kaiHEN boot skipped");
+
+        if (prepared && CONFIG.modules.includes("kaihen") &&
+            CONFIG.kaihenAuto && !dev) {
+            try {
+                await kaihen.boot();
+                await emitOk("AUTOLOADER: HEN: boot sequence complete");
+                success = true;
+            } catch (error) {
+                await emitError("AUTOLOADER: HEN: auto failed: " + errorText(error));
+            }
+        } else if (dev) {
+            await emitInfo("AUTOLOADER: dev mode; kaiHEN boot skipped");
+            // Keep the elevated session usable for manual commands (including
+            // henboot) until the operator sends quit or the peer channel ends.
+            await fs.keepAlive(kaihen.commands());
+        }
+    } catch (error) {
+        await emitError("AUTOLOADER: ERROR: " + errorText(error));
     }
 
-    // This function is the promotion payload's `onElevated` callback, which
-    // runs at Phase 6 -- before the payload restores or retains the promoted
-    // PID fields.  promotion.mjs requires a handoff verdict from it:
-    //
-    //   outcome.downstreamCompleted = !!outcome.downstream?.completed;
-    //   downstreamSafeToRestore     = !!outcome.downstream?.safeToRestore;
-    //   if (!downstreamCompleted || !downstreamSafeToRestore)
-    //       throw "dependent stages did not prove a safe handoff";
-    //
-    // Returning the FS facade (or nothing) made both undefined, so every run
-    // threw in Phase 6 after this chain had already booted kaiHEN.  Upstream
-    // then counted the attempt as failed, retried (extending the attempt
-    // limit), and never reached its own success point -- which is why our
-    // "kaiHEN installation complete" and upstream's "You just Civ Sevened
-    // your machine" never appeared in the same run.
-    //
-    // So: report the handoff and return. The bridge that keeps the session
-    // alive for the game/RO frontend must NOT run here -- it never returns,
-    // and holding Phase 6 open is exactly what broke the retry accounting.
-    const handoff = {completed: true, safeToRestore: true, fs};
-    await fs.stage("AUTOLOADER: handoff completed=true safeToRestore=true");
-    globalThis.__AUTOLOADER_HANDOFF__ = handoff;
-    return handoff;
+    if (!success) {
+        if (input && input.endpoint) {
+            try {
+                await retireFsKaihenEndpoint(input);
+            } catch (error) {
+                await emitError("AUTOLOADER: endpoint retirement failed: " +
+                    errorText(error));
+            }
+        }
+
+        if (fs && typeof fs.disposeHandles === "function") {
+            fs.disposeHandles();
+        }
+
+        await closeAutoloaderHandles();
+        return false;
+    }
+
+    await emitOk("AUTOLOADER: kaiHEN installation complete. You can close Civ7 now.");
+
+    if (globalThis.__AUTOLOADER_NO_CLOSE !== true &&
+        globalThis.__KH_NO_CLOSE !== true && fs) {
+        try {
+            await fs.requestCleanExit();
+        } catch (error) {
+            await emitError("AUTOLOADER: clean exit failed: " + errorText(error) +
+                " - close Civ7 manually.");
+        }
+    }
+
+    return true;
 }

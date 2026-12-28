@@ -38,7 +38,7 @@ assert.deepEqual(rolesForWave(config), config.workerRoles, "rolesForWave returns
 assert.equal(config.CLASS_PAGE_BURST_PAGES, 1, "one class-2 page held per attempt");
 assert.equal(config.ALIAS_READBACK_SLOTS, 2, "two primed readback slots make a crossing visible");
 assert.equal(config.BENCH_STOP_AFTER, "off", "the production run does not stop after the alias");
-assert.equal(config.HIT_REPLAY_ATTEMPTS, 2, "a hit whose address stage missed gets two extra attempts");
+assert.equal(config.HIT_REPLAY_ATTEMPTS, 3, "a hit whose address stage missed gets three extra attempts");
 
 /* ----- The aim is the allocator arithmetic on the two-page run ----- */
 

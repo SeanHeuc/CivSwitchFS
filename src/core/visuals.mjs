@@ -51,6 +51,7 @@ export function installLoaderLogPatch({overlay = true} = {}) {
     if (globalThis.__CIV_AUTOLOADER_UI__) {
         return;
     }
+
     const hostWindow = globalThis.window || globalThis;
 
     if (typeof hostWindow.log?.clear === "function") {

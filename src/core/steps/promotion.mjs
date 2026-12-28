@@ -53,7 +53,6 @@ export async function runPromotionStep(input) {
             helpers, verifiedIdentityTargets,
             readCounters: input.readCounters,
             savedHandle: input.savedHandle,
-            onElevated: input.onElevated,
             readFsAddressBytes: helpers.readFsAddressBytes
         });
         addressCopy = promotionOutcome.addressCopy || addressCopy;
@@ -75,7 +74,6 @@ export async function runPromotionStep(input) {
     return {promotionAttempted, promotionOutcome, promotionRestored,
         promotionRetained: !!promotionOutcome?.promotionRetained,
         addressCopy, workerStateSafe,
-        downstreamCompleted: !!promotionOutcome?.downstreamCompleted,
         retireRetainedEndpoint: promotionOutcome &&
           promotionOutcome.retireRetainedEndpoint};
 }
@@ -102,7 +100,6 @@ export async function runPromotionAndUserStorageProbe(input) {
     let retainedEndpointReady = false;
     const outcome = {promoted: false, openedUserFs: false,
         listedUserRoot: false, restored: false, listCount: 0,
-        downstreamStarted: false, downstreamCompleted: false,
         promotionRetained: false, contentFsHandleClosed: true,
         contentFsDomainObjectClosed: true};
     const fields = verifiedIdentityTargets.fields;
@@ -454,45 +451,6 @@ export async function runPromotionAndUserStorageProbe(input) {
         }
     }
 
-    async function retainedWriteMemoryUnverified(address, bytes, stageName) {
-        const state = retainedEndpoint;
-
-        if (isInvalidUnverifiedRetainedWriteRange(state, address, bytes)) {
-            throw new Error(stageName + " invalid unverified retained-memory write");
-        }
-
-        await setRetainedPointer(address);
-        await logicalWrite(state.dataOffset, bytes, stageName);
-    }
-
-    async function compareWriteFsMemory(address, expectedBefore,
-                                        expectedAfter, stageName) {
-        if (!outcome.promoted || !retainedEndpointReady) {
-            throw new Error(stageName + " requires the verified elevated endpoint");
-        }
-
-        if (hasInvalidWriteSnapshots(address, expectedBefore, expectedAfter)) {
-            throw new Error(stageName + " requires equal, bounded byte snapshots");
-        }
-
-        const before = await retainedReadMemory(address, expectedBefore.length,
-                                                stageName + " precondition");
-
-        if (!AnalysisBytes.equal(before, expectedBefore)) {
-            throw new Error(stageName + " precondition differs; no write issued");
-        }
-
-        await retainedWriteMemory(address, expectedAfter, stageName);
-        const after = await retainedReadMemory(address, expectedAfter.length,
-                                               stageName + " readback");
-
-        if (!AnalysisBytes.equal(after, expectedAfter)) {
-            throw new Error(stageName + " exact readback differs");
-        }
-
-        return {address, length: expectedAfter.length, verified: true};
-    }
-
     async function installRetainedEndpoint(layout) {
         if (isInvalidRetainedEndpointLayout(layout)) {
             const counts = verifiedIdentityTargets?.retainedCounts;
@@ -704,7 +662,6 @@ export async function runPromotionAndUserStorageProbe(input) {
      */
     let contentFsHandle = 0;
     let contentFsObjectIds = [];
-    let downstreamSafeToRestore = true;
     let promotedSessionRetained = false;
 
     try {
@@ -717,8 +674,12 @@ export async function runPromotionAndUserStorageProbe(input) {
         for (let i = 0; i < fields.length; i++) {
             const field = fields[i];
 
-            if (hasInvalidIdentityFieldSnapshot(field)) {
-                throw new Error(field.name + " stored identity snapshot is inconsistent");
+            const snapshotFault = describeInvalidIdentityFieldSnapshot(field);
+
+            if (snapshotFault) {
+                throw new Error(field.name + " stored identity snapshot is inconsistent: " +
+                    snapshotFault + " · object=0x" +
+                    Number(field.object).toString(16));
             }
 
             for (let prior = 0; prior < i; prior++) {
@@ -899,41 +860,40 @@ export async function runPromotionAndUserStorageProbe(input) {
         };
         /* Public handoff: this verified elevated session is what follow-up payloads get. */
         globalThis.fspSrv = domainSession;
+        // Retained-boot snapshot for follow-up payloads (kaiHEN start): the
+        // two-bucket endpoint re-arms from the candidate IStorage alone, and
+        // the domain layout provides the table/manager/root vtable addresses.
+        globalThis.fsKaihen = {
+            domainSession: {handle: domainSession.handle, rootObj: domainSession.rootObj},
+            candidateHandle: candidateHandle,
+            storageSize: addressPlan.storageSize,
+            endpoint: retainedEndpoint ? {
+                array: retainedEndpoint.array, owner: retainedEndpoint.owner,
+                arrayLength: retainedEndpoint.arrayLength,
+                dataOffset: retainedEndpoint.dataOffset,
+                dataEntryOffset: retainedEndpoint.dataEntryOffset,
+                scratchOffset: retainedEndpoint.scratchOffset
+            } : null,
+            domainLayout: verifiedIdentityTargets.domainLayout ? {
+                domainId: verifiedIdentityTargets.domainLayout.domainId,
+                entry: verifiedIdentityTargets.domainLayout.entry,
+                domain: verifiedIdentityTargets.domainLayout.domain,
+                object: verifiedIdentityTargets.domainLayout.object,
+                manager: verifiedIdentityTargets.domainLayout.manager,
+                table: verifiedIdentityTargets.domainLayout.table,
+                rootVptr: verifiedIdentityTargets.domainLayout.rootVptr,
+                captureStart: verifiedIdentityTargets.domainLayout.captureStart,
+                captureEnd: verifiedIdentityTargets.domainLayout.captureEnd
+            } : null,
+            identityObjects: fields.map(function(field) {
+                return {name: field.name, object: field.object,
+                    objectSize: field.objectSize, pidOffset: field.pidOffset,
+                    pid: Number(field.before)};
+            })
+        };
         promotedSessionRetained = true;
         outcome.promotionRetained = true;
 
-        // ----- Phase 6: Run dependent stages while elevated -----
-        if (typeof input.onElevated === "function") {
-            outcome.downstreamStarted = true;
-            downstreamSafeToRestore = false;
-            outcome.downstream = await input.onElevated({
-                domainSession,
-                savedHandle: input.savedHandle || addressCopy.savedHandle,
-                candidateHandle,
-                addressPlan,
-                domainLayout: verifiedIdentityTargets.domainLayout,
-                readFsMemory: (address, length, stageName) =>
-                    retainedReadMemory(address, length,
-                                       stageName || "dependent FS read"),
-                writeFsMemoryUnverified: (address, bytes, stageName) =>
-                    retainedWriteMemoryUnverified(address, bytes,
-                                                  stageName || "dependent FS one-shot write"),
-                compareWriteFsMemory,
-                identityObjects: fields.map(function(field) {
-                    return {name: field.name, object: field.object,
-                        objectSize: field.objectSize, pidOffset: field.pidOffset,
-                        pid: field.before,
-                        originalBytes: field.beforeBytes.slice(),
-                        promotedBytes: field.expectedPromotedBytes.slice()};
-                })
-            });
-            outcome.downstreamCompleted = !!outcome.downstream?.completed;
-            downstreamSafeToRestore = !!outcome.downstream?.safeToRestore;
-
-            if (!outcome.downstreamCompleted || !downstreamSafeToRestore) {
-                throw new Error("dependent stages did not prove a safe handoff for PID restoration");
-            }
-        }
     } catch (error) {
         outcome.error = error.message;
     } finally {
@@ -988,12 +948,7 @@ export async function runPromotionAndUserStorageProbe(input) {
             let restoreOk = true;
             const restoreFailureDetails = [];
 
-            if (retainedEndpointReady && !downstreamSafeToRestore) {
-                restoreOk = false;
-                restoreFailureDetails.push("dependent-stages-left-live-state-unverified");
-                addressCopy = {...addressCopy, workerStateSafe: false,
-                    retainedEndpointUnsafe: true};
-            } else if (retainedEndpointReady) {
+            if (retainedEndpointReady) {
                 const restoreStates = new Array(fields.length);
                 for (let ci = 0; ci < fields.length; ci++) {
                     const checkField = fields[ci];
@@ -1236,19 +1191,6 @@ function isInvalidRetainedWriteRange(state, address, bytes) {
         address < 0x100000000 || address + bytes.length >= 0x8000000000;
 }
 
-function isInvalidUnverifiedRetainedWriteRange(state, address, bytes) {
-    return !state || !state.canonical || !Number.isSafeInteger(address) ||
-        !bytes || bytes.length <= 0 || bytes.length > 0x100 ||
-        address < 0x100000000 || address + bytes.length >= 0x8000000000;
-}
-
-function hasInvalidWriteSnapshots(address, expectedBefore, expectedAfter) {
-    return !Number.isSafeInteger(address) || !Array.isArray(expectedBefore) ||
-        !Array.isArray(expectedAfter) || expectedBefore.length === 0 ||
-        expectedBefore.length !== expectedAfter.length ||
-        expectedBefore.length > 0x100;
-}
-
 function isInvalidRetainedEndpointLayout(layout) {
     return !layout || !Number.isSafeInteger(layout.array) ||
         !Number.isSafeInteger(layout.owner) ||
@@ -1302,11 +1244,31 @@ function isInvalidPromotionProbePrerequisites(domainSession, verifiedIdentityTar
         !addressPlan.lowerWindow;
 }
 
-function hasInvalidIdentityFieldSnapshot(field) {
-    return !field.beforeBytes ||
-        field.beforeBytes.length !== field.objectSize ||
-        !RootLayout.isCanonicalPointer(BigInt(field.object)) ||
-        field.pidOffset < 0 || field.pidOffset + 8 > field.objectSize ||
-        AnalysisBytes.readU64LE(field.beforeBytes,
-                                field.pidOffset) !== field.before;
+function describeInvalidIdentityFieldSnapshot(field) {
+    if (!field.beforeBytes) {
+        return "missing-before-bytes";
+    }
+
+    if (field.beforeBytes.length !== field.objectSize) {
+        return "bytes=" + field.beforeBytes.length + " size=" + field.objectSize;
+    }
+
+    if (!RootLayout.isCanonicalPointer(BigInt(field.object))) {
+        return "object-not-canonical";
+    }
+
+    if (field.pidOffset < 0 || field.pidOffset + 8 > field.objectSize) {
+        return "pid-offset=0x" + field.pidOffset.toString(16) +
+            " size=" + field.objectSize;
+    }
+
+    const storedPid = AnalysisBytes.readU64LE(field.beforeBytes,
+                                              field.pidOffset);
+
+    if (storedPid !== field.before) {
+        return "stored-pid=0x" + storedPid.toString(16) +
+            " expected-pid=0x" + BigInt(field.before).toString(16);
+    }
+
+    return null;
 }

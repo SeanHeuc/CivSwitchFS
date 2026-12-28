@@ -3,11 +3,17 @@
 // real SD-card check; the kaiHEN native stage will be ported here next.
 import coreRuntime, {waitMs} from "./runtime.mjs";
 import {emitError, emitInfo} from "./logger.mjs";
+import {armRetainedEndpoint, retireEndpoint} from "./autoloader-endpoint.mjs";
+import {
+    GATE_SETTLE_POLL_MS,
+    GATE_SETTLE_TIMEOUT_MS,
+    isSettledSession,
+    waitForSettledSession
+} from "./autoloader-settle.mjs";
 import {
     CIV7_SDK_FROM_ROOT_VPTR,
     CIV7_SM_SERVICE_OFFSET,
     OPEN_SD_CARD_FILESYSTEM,
-    RO_PAYLOAD_HEX,
     RO_POLICY_HEX,
     RO_TITLE
 } from "./autoloader-ro-data.mjs";
@@ -18,7 +24,7 @@ const DEV_MODE = () => globalThis.__AUTOLOADER_DEV__ === true;
 const BOOTSTRAP_PATHS = ["/kaihen/bin/bootstrap.bin", "/kaihen/bootstrap.bin"];
 const PROD_PREFIXES = [
     "BUILD:", "KAIHEN PREP:", "DONOR: captured", "DONOR: /main source",
-    "EVENT: qualified", "HANDOFF:",
+    "EVENT: qualified", "HANDOFF:", "RETIRE:",
     "LOOP: mount", "LOOP: exchange", "LOOP: swapped", "LOOP: reply",
     "SMGET:", "ROCMD:", "FSREAD:", "FSPATCH:", "FSRESTORE:",
     "HEN:", "ERROR:"
@@ -56,7 +62,6 @@ const {
     closeRawThread,
     launchRawWorker,
     waitRawThread,
-    cloneFsSession,
     cloneObject,
     closeHandle,
     IPC_SEND_DISPATCHER,
@@ -68,11 +73,13 @@ const {
     ipcListDirectory,
     ipcOpenFile,
     ipcSimpleCmd,
+    openMount,
     cmifReply,
     prepPacket,
     read8,
     read32,
     read64,
+    read_bytes,
     readDomainObjects,
     sendDomainCmd,
     sendDomainCmdB,
@@ -92,6 +99,16 @@ function readU64(bytes, offset) {
     return value;
 }
 
+// Title/program IDs are 64-bit values above Number.MAX_SAFE_INTEGER. Reading
+// them as a Number rounds 0x0400000000000037 to 0x0400000000000040.
+function readU64Big(bytes, offset) {
+    let value = 0n;
+    for (let i = 7; i >= 0; i--) {
+        value = (value << 8n) | BigInt(Number(bytes[offset + i] || 0));
+    }
+    return value;
+}
+
 function readU32(bytes, offset) {
     return (Number(bytes[offset] || 0) |
         (Number(bytes[offset + 1] || 0) << 8) |
@@ -103,12 +120,11 @@ async function probeNotifier(input) {
     const layout = input.domainLayout || {};
 
     if (!layout.table) {
-        await stage("NOTIFIER: no domain table");
-        return null;
+        throw new Error("notifier check requires the domain table");
     }
 
     try {
-        let notifierRoot = input.domainSession.rootObj;
+        const notifierRoot = input.domainSession.rootObj;
         const packet = allocPage(0x2000);
         const reply = sendDomainCmd(input.domainSession.handle,
                                     notifierRoot, 510, packet, null, 0);
@@ -119,21 +135,22 @@ async function probeNotifier(input) {
 
         if (!reply.ok || reply.transport !== 0 || reply.result !== 0 ||
             reply.objCount !== 1) {
-            return null;
+            throw new Error("notifier open failed transport=0x" +
+                Number(reply.transport || 0).toString(16) + " result=0x" +
+                Number(reply.result || 0).toString(16) + " objects=" +
+                reply.objCount);
         }
 
         const ids = readDomainObjects(packet, reply.objCount, 0);
 
         if (!ids.length || !ids[0]) {
-            await stage("NOTIFIER: no domain object id");
-            return null;
+            throw new Error("notifier open returned no domain object id");
         }
 
         const id = ids[0];
 
         if (id > 0x4000) {
-            await stage("NOTIFIER: invalid id " + id);
-            return null;
+            throw new Error("notifier domain object id out of range: " + id);
         }
 
         const entryAddress = Number(layout.table) + (id - 1) * 0x30;
@@ -146,10 +163,34 @@ async function probeNotifier(input) {
                                                 "autoloader notifier object");
         const vptr = readU64(header, 0);
         const backend = readU64(header, 8);
+        const expectedVptr = Number(layout.rootVptr || 0) - 0x16c0;
+
+        if (vptr !== expectedVptr) {
+            throw new Error("notifier object type differs (vptr=0x" +
+                vptr.toString(16) + " expected=0x" + expectedVptr.toString(16) + ")");
+        }
+
+        if (backend < 0x100000000 || backend >= 0x8000000000) {
+            throw new Error("notifier backend pointer invalid: 0x" +
+                backend.toString(16));
+        }
+
         const back = await input.readFsMemory(backend, 0x48,
                                               "autoloader notifier backend");
+
+        if (readU64(back, 0x10) !== backend + 0x10 ||
+            readU64(back, 0x18) !== backend + 0x10) {
+            throw new Error("notifier event-list identity differs");
+        }
+
         const handle = readU32(back, 0x24);
         const write = readU32(back, 0x28);
+
+        if (handle < 0x8000 || write <= 0x8000 || write === handle) {
+            throw new Error("notifier event handles implausible handle=0x" +
+                handle.toString(16) + " write=0x" + write.toString(16));
+        }
+
         await stage("NOTIFIER: id=" + id +
             " entry=0x" + entryAddress.toString(16) +
             " domain=0x" + domain.toString(16) +
@@ -163,42 +204,12 @@ async function probeNotifier(input) {
     } catch (error) {
         await stage("NOTIFIER: failed: " +
             (error && error.message ? error.message : error));
-        return null;
+        throw error;
     }
 }
 
 
-function _openCodeFilesystem(input) {
-    const packet = allocPage(0x2000);
-    const reply = sendDomainCmd(input.domainSession.handle,
-                                input.domainSession.rootObj, 0, packet, function () {
-                                    write8(packet + 0x30n, 1n);       /* attributes */
-                                    write8(packet + 0x31n, 3n);       /* storage: content */
-                                    write64(packet + 0x38n, RO_TITLE);
-                                }, 16);
 
-    if (!reply.ok || reply.transport !== 0 || reply.result !== 0 ||
-        reply.objCount !== 1) {
-        throw new Error("OpenCodeFileSystem failed: transport=" +
-            Number(reply.transport || 0).toString(16) + " result=" +
-            Number(reply.result || 0).toString(16) + " objects=" +
-            reply.objCount);
-    }
-
-    const objects = readDomainObjects(packet, reply.objCount, 0);
-
-    if (!objects.length || !objects[0]) {
-        throw new Error("OpenCodeFileSystem returned no object");
-    }
-
-    const handle = cloneObject(input.domainSession.handle, objects[0]);
-
-    if (!handle) {
-        throw new Error("Could not clone CodeFS object");
-    }
-
-    return handle;
-}
 
 function simpleCmd(handle, command) {
     const packet = allocPage(0x2000);
@@ -314,9 +325,11 @@ function fileSize(fs, path) {
         }
 
         const size = Number(read64(cmd.packet + BigInt(cmd.reply.data)));
+
         if (!Number.isSafeInteger(size) || size < 0) {
             throw new Error("GetSize " + path + " invalid size");
         }
+
         return size;
     } finally {
         closeHandle(file);
@@ -352,9 +365,92 @@ function readFileAll(fs, path) {
     }
 }
 
+const SD_NSO_MAGIC = [0x4e, 0x53, 0x4f, 0x30];
+
+function readFileHead(fs, path, length) {
+    const file = ipcOpenFile(fs, path, 1);
+
+    if (!file) {
+        return null;
+    }
+
+    try {
+        const cmd = simpleCmd(file, 4);
+
+        if (cmd.reply.result) {
+            return null;
+        }
+
+        const size = Number(read64(cmd.packet + BigInt(cmd.reply.data)));
+
+        if (!Number.isSafeInteger(size) || size < 4) {
+            return null;
+        }
+
+        return readFileBytes(file, 0, Math.min(size, length));
+    } catch {
+        return null;
+    } finally {
+        closeHandle(file);
+    }
+}
+
+function matchesSdMagic(head, magic) {
+    if (!Array.isArray(head) || head.length < magic.length) {
+        return false;
+    }
+
+    for (let i = 0; i < magic.length; i++) {
+        if (head[i] !== magic[i]) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+function findSdFile(fs, candidates, magic) {
+    for (const path of candidates) {
+        const head = readFileHead(fs, path, magic ? magic.length : 4);
+
+        if (!head) {
+            continue;
+        }
+
+        if (magic) {
+            if (!matchesSdMagic(head, magic)) {
+                continue;
+            }
+        } else if (!head.some(byte => byte !== 0)) {
+            continue;
+        }
+
+        return {path, head};
+    }
+
+    return null;
+}
+
+function sameBytes(left, right) {
+    if (!left || !right || left.length !== right.length) {
+        return false;
+    }
+
+    for (let i = 0; i < left.length; i++) {
+        if (left[i] !== right[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function writeFileAll(fs, path, bytes, options = {}) {
     if (ipcGetEntryType(fs, path).error === 0) {
         const existing = readFileAll(fs, path);
+
+        if (options.reuse === true && sameBytes(existing.bytes, bytes)) {
+            return;
+        }
 
         if (existing.size !== bytes.length && options.replace !== true) {
             throw new Error("existing " + path + " size " + existing.size +
@@ -528,18 +624,10 @@ function cw64(address, value) {
 }
 
 function readCoreBytes(address, length) {
-    const bytes = [];
-    for (let i = 0; i < length; i++) {
-        bytes.push(cu8(address + i));
-    }
-    return bytes;
+    return read_bytes(BigInt(address), length);
 }
 
-function parseRowBytes(bytes) {
-    return {parent: readU64(bytes, 0x28), wait: readU32(bytes, 0x30),
-        state: readU32(bytes, 0x40), receive: readU32(bytes, 0x48),
-        request: readU64(bytes, 0x60), capacity: readU64(bytes, 0x68)};
-}
+
 
 function nativeScheduling() {
     if (!globalThis.__NATIVE_SCHED) {
@@ -588,25 +676,80 @@ function nativeCopy(address, length) {
     return readCoreBytes(dst, length);
 }
 
-function nativeWrite(address, bytes) {
-    const src = Number(allocPage(bytes.length + 0x1000));
-    for (let i = 0; i < bytes.length; i++) {
-        write8(BigInt(src + i), BigInt(bytes[i]));
+
+
+const EVENT_SCAN_BASE = 0x168b00;
+const EVENT_SCAN_BYTES = 0x120;
+const EVENT_SIGNAL_PATTERN = "210200d4c0035fd6";
+const EVENT_CLEAR_PATTERN = "410200d4c0035fd6";
+let eventStubOffsets = null;
+let eventWaitBuf = 0;
+
+function locateEventStubs() {
+    if (eventStubOffsets) {
+        return eventStubOffsets;
     }
-    runNativeCall(GADGET_MEMCPY, [BigInt(address), BigInt(src),
-        BigInt(bytes.length), 0n]);
+
+    const base = Number(sdkBase()) + EVENT_SCAN_BASE;
+    const hex = bytesToHex(readCoreBytes(base, EVENT_SCAN_BYTES));
+    const signalAt = hex.indexOf(EVENT_SIGNAL_PATTERN);
+    const clearAt = hex.indexOf(EVENT_CLEAR_PATTERN);
+
+    if (signalAt < 0 || signalAt !== hex.lastIndexOf(EVENT_SIGNAL_PATTERN) ||
+        clearAt < 0 || clearAt !== hex.lastIndexOf(EVENT_CLEAR_PATTERN) ||
+        signalAt % 8 !== 0 || clearAt % 8 !== 0) {
+        throw new Error("native event wrappers are not unique");
+    }
+
+    eventStubOffsets = {
+        signal: EVENT_SCAN_BASE + signalAt / 2,
+        clear: EVENT_SCAN_BASE + clearAt / 2
+    };
+    return eventStubOffsets;
 }
 
 function signalEvent(handle) {
-    return Number(call_rop(sdkBase() + 0x168bacn, BigInt(handle))) >>> 0;
+    const stubs = locateEventStubs();
+    return Number(call_rop(sdkBase() + BigInt(stubs.signal), BigInt(handle))) >>> 0;
 }
 
 function clearEvent(handle) {
-    return Number(call_rop(sdkBase() + 0x168bb4n, BigInt(handle))) >>> 0;
+    const stubs = locateEventStubs();
+    return Number(call_rop(sdkBase() + BigInt(stubs.clear), BigInt(handle))) >>> 0;
 }
 
 function waitEventZero(handle) {
-    return Number(waitRawThread(handle, 1n)) >>> 0;
+    if (!eventWaitBuf) {
+        eventWaitBuf = allocPage(32);
+    }
+
+    return Number(waitRawThread(handle, 1n, eventWaitBuf)) >>> 0;
+}
+
+async function qualifyEventStubs(event) {
+    const original = locateEventStubs();
+
+    function qualifies() {
+        return clearEvent(event.read) === 0 &&
+            waitEventZero(event.read) === 0xea01 &&
+            signalEvent(event.write) === 0 &&
+            waitEventZero(event.read) === 0 &&
+            clearEvent(event.read) === 0 &&
+            waitEventZero(event.read) === 0xea01;
+    }
+
+    if (!qualifies()) {
+        eventStubOffsets = {signal: original.clear, clear: original.signal};
+
+        if (!qualifies()) {
+            eventStubOffsets = original;
+            throw new Error("neither event stub assignment qualifies as signal/clear");
+        }
+    }
+
+    await stage("EVENT: qualified signal=0x" + eventStubOffsets.signal.toString(16) +
+        " clear=0x" + eventStubOffsets.clear.toString(16));
+    return eventStubOffsets;
 }
 
 async function readGateInfo(input) {
@@ -693,22 +836,82 @@ async function readGateInfo(input) {
     // must be read from FS memory (layout.captureStart + 0x500000 + 0x830),
     // not from this process's own thread ring. Their kernel handles are FS
     // handles and have to be exported before the bootstrap can cancel them.
-    const sdkFs = Number(layout.captureStart || 0) + 0x500000;
+    const captureStart = Number(layout.captureStart || 0);
+    const captureEnd = Number(layout.captureEnd || 0);
+    const sdkFs = captureStart + 0x500000;
     let fsWorkers = null;
 
     if (sdkFs > 0x500000) {
+        // The verified SDK page fixes the 10 MiB SDK heap bounds. Every ring
+        // node read stays inside the capture window, the SDK page, or this heap.
+        const fsHeapStart = sdkFs - 0x9ee000;
+        const fsHeapEnd = sdkFs + 0x12000;
+        const pageStart = Math.floor((sdkFs + 0x830) / 0x1000) * 0x1000;
+        const pageEnd = pageStart + 0x1000;
+
+        if (fsHeapStart < 0x100000000 || fsHeapEnd > 0x8000000000 ||
+            captureStart < fsHeapStart || captureEnd > fsHeapEnd ||
+            pageStart < fsHeapStart || pageEnd > fsHeapEnd) {
+            throw new Error("FS SDK heap geometry does not contain the verified SDK page and capture window");
+        }
+
+        const isMappedRingNode = address => {
+            if (!Number.isSafeInteger(address) || address % 8 !== 0) {
+                return false;
+            }
+
+            const end = address + 0x1c0;
+            return (address >= captureStart && end <= captureEnd) ||
+                (address >= pageStart && end <= pageEnd) ||
+                (address >= fsHeapStart && end <= fsHeapEnd);
+        };
+        const ringHeader = await input.readFsMemory(sdkFs + 0x830, 0x20,
+                                                    "fs sdk ring header");
+        const ringChild = readU64(ringHeader, 0);
+        const ringSelf = readU64(ringHeader, 8);
+        const ringCores = readU32(ringHeader, 0x18);
+
+        if (ringSelf !== sdkFs + 0x668 ||
+            ringChild < 0x100000000 || ringChild >= 0x8000000000 ||
+            ringCores <= 0 || ringCores > 128) {
+            throw new Error("FS SDK page does not contain the expected thread-ring header");
+        }
+
         const sentinel = sdkFs + 0x830;
+
+        if (!isMappedRingNode(sentinel)) {
+            throw new Error("FS thread-ring sentinel is outside the verified read regions");
+        }
+
         const head = await input.readFsMemory(sentinel, 8, "fs thread ring head");
         let at = readU64(head, 0);
         const nodes = [];
         const seen = new Set();
-        for (let i = 0; at && at !== sentinel && i < 64 && !seen.has(at); i++) {
+        let visited = 0;
+
+        while (at !== sentinel) {
+            if (visited >= 128 || !isMappedRingNode(at) || seen.has(at)) {
+                throw new Error("FS thread ring did not terminate inside the verified regions");
+            }
+
             seen.add(at);
-            const b = await input.readFsMemory(at, 0x1c0, "fs thread node " + i);
+            visited++;
+            const b = await input.readFsMemory(at, 0x1c0, "fs thread node " + visited);
+            const next = readU64(b, 0);
+
             nodes.push({address: at, state: b[0x40], size: readU64(b, 0x58),
                 argument: readU64(b, 0x60), entry: readU64(b, 0x68),
-                handle: readU32(b, 0x1b0), id: readU64(b, 0x1b8)});
-            at = readU64(b, 0);
+                handle: readU32(b, 0x1b0), id: readU64Big(b, 0x1b8)});
+
+            if (next === 0) {
+                throw new Error("FS thread ring has a node with no successor");
+            }
+
+            if (next !== sentinel && !isMappedRingNode(next)) {
+                throw new Error("FS thread-ring successor is outside the verified read regions");
+            }
+
+            at = next;
         }
         const byEntry = new Map();
         for (const node of nodes) {
@@ -724,10 +927,19 @@ async function readGateInfo(input) {
 
             byEntry.get(key).push(node);
         }
+        const foundGroups = [];
         for (const group of byEntry.values()) {
             if (group.length === 7) {
-                fsWorkers = group;
+                foundGroups.push(group);
             }
+        }
+
+        if (foundGroups.length > 1) {
+            throw new Error("FS API worker group is not unique (" + foundGroups.length + " groups)");
+        }
+
+        if (foundGroups.length === 1) {
+            fsWorkers = foundGroups[0];
         }
     }
 
@@ -765,10 +977,18 @@ async function findGateOwner(input, gate) {
 async function gatePark(input) {
     const gate = await readGateInfo(input);
     const row = gate.row;
+    const settled = await waitForGateSettled(input, gate, "gate park settle");
 
-    if (row.state !== 1 || !gate.waiters.includes(row.parent)) {
-        throw new Error("row is not idle on a known waiter");
+    if (!isSettledSession(settled, gate.waiters)) {
+        throw new Error("row is not idle on a known waiter (state=" +
+            settled.state + ")");
     }
+
+    row.state = settled.state;
+    row.parent = settled.parent;
+    row.wait = settled.wait;
+    row.receive = settled.receive;
+    row.receiveResult = settled.receiveResult;
 
     if (row.wait !== row.receive || row.tag !== 1 || row.capacity !== 0x100) {
         throw new Error("row shape differs");
@@ -805,7 +1025,7 @@ async function gatePark(input) {
                                                 u32Array(originalWait), "gate park rollback");
             cancelThread(owner.handle);
             await waitMs(10);
-        } catch (error) { /* best effort */ }
+        } catch{ /* best effort */ }
         throw new Error("gate did not re-arm");
     }
 
@@ -922,125 +1142,78 @@ function parseDomainRequest(hex) {
 async function readGateRow(input, row, label) {
     const b = await input.readFsMemory(row.address, 0x88, label);
     return {parent: readU64(b, 0x28), wait: readU32(b, 0x30),
+        tag: readU64(b, 0x38),
         state: readU32(b, 0x40), receiveResult: readU32(b, 0x44),
         receive: readU32(b, 0x48)};
 }
 
-async function readEpoch(input, parent, label) {
-    return readU64(await input.readFsMemory(parent + 0x18, 8, label), 0);
-}
-
-// Port of the reference Gate.restore for a parked Loader session that uses a
-// shared notifier event: restore the real wait word, signal the writable
-// event, wait for the old kernel wait snapshot to retire, then clear through
-// the read copy.  The reference never clears the writable handle.
-async function restoreGate(input, gate, event, row, originalWait) {
-    const waiters = gate.waiters;
-    const session = await readGateRow(input, row, "gate restore session");
-
-    if (session.state !== 1 || !waiters.includes(session.parent)) {
-        throw new Error("cannot restore an unsettled gate session");
-    }
-
-    if (session.wait !== event.handle) {
-        throw new Error("gate wait word is not the parked handle");
-    }
-
-    await input.compareWriteFsMemory(row.address + 0x30,
-                                     u32Array(event.handle), u32Array(originalWait),
-                                     "gate wait restore");
-    const epoch = await readEpoch(input, session.parent,
-                                  "gate restore epoch");
-    const signaled = signalEvent(event.write);
-
-    if (signaled) {
-        throw new Error("gate restore signal failed 0x" +
-            signaled.toString(16));
-    }
-
-    let retired = false;
-    for (let i = 0; i < 30; i++) {
-        const current = await readGateRow(input, row, "gate restore poll");
-        let changed = false;
-        try {
-            changed = await readEpoch(input, session.parent,
-                                      "gate restore epoch poll") !== epoch;
-        } catch (error) { /* parent may have retired */ }
-
-        if (changed || current.state === 2 || current.state === 3 ||
-            current.parent !== session.parent) {
-            retired = true;
-            break;
-        }
-
-        await waitMs(10);
-    }
-
-    if (!retired) {
-        throw new Error("gate event wake did not retire the old wait snapshot");
-    }
-
-    const cleared = clearEvent(event.read);
-
-    if (cleared) {
-        throw new Error("gate restore clear failed 0x" +
-            cleared.toString(16));
-    }
-
-    const after = await readGateRow(input, row, "gate handoff verify");
-
-    if (after.wait !== after.receive || after.state !== 1 ||
-        !waiters.includes(after.parent)) {
-        throw new Error("gate handoff differs: wait=0x" +
-            after.wait.toString(16) + " receive=0x" +
-            after.receive.toString(16) + " state=" + after.state +
-            " parent=0x" + after.parent.toString(16));
-    }
-
-    await stage("HANDOFF: wait=0x" + after.wait.toString(16) +
-        " receive=0x" + after.receive.toString(16) +
-        " state=" + after.state + " parent=0x" +
-        after.parent.toString(16) + " epochRetired=true");
-    return after;
+async function waitForGateSettled(input, gate, label, timeoutMs) {
+    return await waitForSettledSession(() => readGateRow(input, gate.row, label), gate.waiters, timeoutMs);
 }
 
 // After the CodeFS swap the Loader reads the launched process through the
 // swapped CodeFS in a burst. Restoring the gate with a request still queued
 // leaves the shared Loader session permanently Busy, so drain to quiet first.
-async function drainLoaderRequests(gate, event, readiness) {
-    if (!readiness || !readiness.handle) {
-        return 0;
+const DRAIN_QUIET_MS = 200;
+const DRAIN_POLL_MS = 5;
+const DRAIN_TOTAL_MS = 10000;
+const DRAIN_MAX_STEPS = 200;
+
+// Drain queued Loader requests through the same one-request-at-a-time gate
+// used for the launch. Returns the count and any bounded drain error so the
+// caller can still restore the gate and report both.
+async function drainLoaderRequests(gate) {
+    if (!gate || !gate.parked) {
+        return {drained: 0, error: null};
     }
 
     let drained = 0;
-    for (let drain = 0; drain < 200; drain++) {
+    let quietSince = null;
+    const deadline = Date.now() + DRAIN_TOTAL_MS;
+
+    while (Date.now() < deadline && drained < DRAIN_MAX_STEPS) {
         let queued = false;
         try {
-            queued = waitEventZero(readiness.handle) === 0;
+            queued = await gate.pending();
         } catch (error) {
+            return {drained,
+                error: error && error.message ? error.message : String(error)};
+        }
+
+        if (queued) {
+            quietSince = null;
+            try {
+                await gate.step();
+            } catch (error) {
+                return {drained,
+                    error: error && error.message ? error.message : String(error)};
+            }
+            drained++;
+            continue;
+        }
+
+        if (quietSince === null) {
+            quietSince = Date.now();
+        }
+
+        if (Date.now() - quietSince >= DRAIN_QUIET_MS) {
             break;
         }
 
-        if (!queued) {
-            if (drained > 0) {
-                await stage("HANDOFF: drained " + drained +
-                    " queued request(s)");
-            }
-            return drained;
-        }
-
-        clearEvent(event.write);
-        signalEvent(event.write);
-        call_rop(sdkBase() + 0x137100n, 100000000n);
-        clearEvent(event.write);
-        call_rop(sdkBase() + 0x137100n, 100000000n);
-        await waitMs(20);
-        drained++;
+        await waitMs(DRAIN_POLL_MS);
     }
 
-    await stage("HANDOFF: drain hit cap after " + drained +
-        " queued request(s)");
-    return drained;
+    if (drained > 0) {
+        await stage("HANDOFF: drained " + drained +
+            " queued request(s); quiet=" + DRAIN_QUIET_MS + "ms");
+    }
+
+    if (drained >= DRAIN_MAX_STEPS || Date.now() >= deadline) {
+        await stage("HANDOFF: drain hit cap after " + drained +
+            " queued request(s)");
+    }
+
+    return {drained, error: null};
 }
 
 // Scan the domain table for the rows of one domain.
@@ -1051,34 +1224,12 @@ async function drainLoaderRequests(gate, event, readiness) {
 // then reads a page or two instead of the whole table. Without a predicate the
 // behaviour is unchanged.
 async function domainEntries(input, domain, match) {
-    const table = Number(input.domainLayout.table);
-    const chunk = 0x4000;
-    const total = 0x4000 * 0x30;
-    const rows = [];
-    for (let base = 0; base < total; base += chunk) {
-        const bytes = await input.readFsMemory(table + base, chunk,
-                                               "domain table " + base.toString(16));
-        for (let off = 0; off + 0x30 <= bytes.length; off += 0x30) {
-            if (readU64(bytes, off + 0x18) !== domain) {
-                continue;
-            }
+    const rows = await domainListEntries(input, domain);
 
-            const object = readU64(bytes, off + 0x20);
-
-            if (!object) {
-                continue;
-            }
-
-            const row = {entry: table + base + off, object,
-                metadata: readU64(bytes, off + 0x28)};
-
-            if (typeof match === "function" && match(row)) {
-                return [row];
-            }
-
-            rows.push(row);
-        }
+    if (typeof match === "function") {
+        return rows.filter(match);
     }
+
     return rows;
 }
 
@@ -1086,6 +1237,7 @@ async function domainEntries(input, domain, match) {
 // Every entry is 0x30 bytes; validation rejects a corrupt or cyclic list.
 async function domainListEntries(input, domain) {
     const table = Number(input.domainLayout.table);
+
     if (!table) {
         throw new Error("missing domain table");
     }
@@ -1105,14 +1257,17 @@ async function domainListEntries(input, domain) {
 
         seen.add(at);
         const bytes = await input.readFsMemory(at, 0x30, "domain entry");
+
         if (readU64(bytes, 0x18) !== domain) {
             throw new Error("domain entry owner changed");
         }
 
         const object = readU64(bytes, 0x20);
+
         if (object) {
             rows.push({entry: at, object, metadata: readU64(bytes, 0x28)});
         }
+
         at = readU64(bytes, 0);
     }
 
@@ -1127,8 +1282,11 @@ async function launchDomainEntries(input, domain, match) {
     try {
         rows = await domainListEntries(input, domain);
     } catch (error) {
-        await stage("LOOP: domain list fallback (" + error.message + ")");
-        return await domainEntries(input, domain, match);
+        // Never fall back to sweeping the domain table by raw entry count:
+        // the table capacity is not its mapped allocation, so reading deeper
+        // can fault the FS server. The linked list is the bounded source.
+        throw new Error("domain list read failed: " +
+            (error && error.message ? error.message : error));
     }
 
     if (typeof match === "function") {
@@ -1357,23 +1515,22 @@ function startRoCommand(input, cmd, values) {
     return worker.handle;
 }
 
-async function captureDonor(input) {
+async function captureDonor(input, sdHandle = null) {
     if (globalThis.__AUTOLOADER_DONOR) {
         return globalThis.__AUTOLOADER_DONOR;
     }
 
-    // ConvertToDomain is one-way: afterwards the session only speaks domain
-    // IPC. The primary savedHandle must stay a plain IFileSystem session for
-    // the final /hole delete + commit (the reference chain likewise keeps a
-    // dedicated converted donor session and uses a fresh save clone for
-    // cleanup). Convert our own save clone and keep it open so the donor
-    // image's domain entry stays alive.
-    const donorSession = cloneFsSession(input.savedHandle);
+    // The donor root lives on the SD card, not in the game's save. Convert
+    // our own plain SD clone to a domain and keep that domain handle open so
+    // the donor entry stays alive; the bootstrap/loaders read /main and
+    // /main.npdm from this domain.
+    const donorSession = sdHandle || await openSdCard(input.domainSession);
 
     if (!donorSession) {
-        throw new Error("could not clone save filesystem for donor capture");
+        throw new Error("could not open the SD card for donor capture");
     }
 
+    const ownsHandle = !sdHandle;
     let donor;
 
     try {
@@ -1390,10 +1547,17 @@ async function captureDonor(input) {
         const vptr = readU64(await input.readFsMemory(object, 8, "donor vptr"), 0);
         donor = {root, entry, domain: readU64(bytes, 0x18),
             object, metadata: readU64(bytes, 0x28), vptr,
-            handle: donorSession};
+            entryTail: bytes.slice(0x18), handle: donorSession, kind: "sd"};
     } catch (error) {
-        closeHandle(donorSession);
+        if (ownsHandle) {
+            closeHandle(donorSession);
+        }
+
         throw error;
+    }
+
+    if (globalThis.__AUTOLOADER_SD === donorSession) {
+        globalThis.__AUTOLOADER_SD = 0;
     }
 
     globalThis.__AUTOLOADER_DONOR = donor;
@@ -1403,145 +1567,33 @@ async function captureDonor(input) {
     return donor;
 }
 
-async function _launchRo(input) {
-    const shell = globalThis.__AUTOLOADER_PM_SHELL;
+async function commitSaveWriteThrough(input) {
+    // Even with the donor files on the SD card, the chain's memory writes
+    // leave write-through entries in the save cache. One bare save commit
+    // flushes them before HEN starts and is the precondition for a safe
+    // retirement if a later stage fails.
+    const saveMount = openMount("save");
 
-    if (!shell) {
-        throw new Error("no pm:shell handle");
+    if (!saveMount || !saveMount.handle) {
+        throw new Error("could not clone the mounted save for the pre-retire commit");
     }
 
-    const gate = await gatePark(input);
-    const state = globalThis.__GATE;
-    const row = gate.row;
-    const originalWait = state.originalWait;
-    await stage("LAUNCH: parked row=0x" + row.address.toString(16) +
-        " wait=0x" + originalWait.toString(16));
-    const packet = allocPage(0x2000);
-    prepPacket(packet, 4, 14, [[16, 0x49434653], [24, 0]]);
-    write32(packet + 0x20n, 0x10n);
-    write64(packet + 0x28n, RO_TITLE);
-    write8(packet + 0x30n, 3n);
-    const donor = await captureDonor(input);
-    const scheduling = borrowThreadScheduling();
-
-    if (!scheduling) {
-        throw new Error("no thread scheduling available");
-    }
-
-    const frame = buildRawFrame([{fn: IPC_SEND_DISPATCHER,
-        args: [BigInt(shell), packet, 0x1000n, 0n]}]);
-    const worker = launchRawWorker(frame.frame, scheduling);
-
-    if (worker.rc !== 0) {
-        throw new Error("worker create failed 0x" +
-        worker.rc.toString(16));
-    }
-
-    await stage("LAUNCH: worker=0x" + worker.handle.toString(16) +
-        " priority=" + scheduling.priority + " core=" + scheduling.core);
-    let swapped = false;
     try {
-        // Native gate: retained FS IPC stalls while the PM worker is in
-        // flight, so every session/request access runs through a raw thread
-        // memcpy instead.  The byte buffers live in the V8 heap and are read
-        // with the core primitive.
-        for (let attempt = 0; attempt < 400 && !swapped; attempt++) {
-            const rowNow = parseRowBytes(nativeCopy(row.address, 0x88));
+        const committed = Number(ipcCommit(saveMount.handle)) >>> 0;
 
-            if (rowNow.state !== 1) {
-                await waitMs(20); continue;
-            }
-
-            if (attempt === 0) {
-                nativeWrite(rowNow.request, [0xff, 0xff, 0xff, 0xff]);
-            }
-
-            nativeWrite(rowNow.parent + 0x10, u64Array(row.address));
-            cancelThread(gate.pool[0].handle);
-            await waitMs(30);
-            const header = readU32(nativeCopy(rowNow.request, 4), 0);
-
-            if (header === 0xffffffff) {
-                continue;
-            }
-
-            const req = nativeCopy(rowNow.request, 0x100);
-            const parsed = parseDomainRequest(bytesToHex(req));
-            await stage("LAUNCH: step " + attempt + " object=0x" +
-                (parsed.object || 0).toString(16) + " cmd=" + parsed.command);
-
-            if (!(parsed.kind === "request" && parsed.object === gate.targetId &&
-                parsed.command === 0 && parsed.input && parsed.input[0] === 1 &&
-                parsed.input[1] === 3 &&
-                readU64(parsed.input, 8) === Number(RO_TITLE))) {
-                continue;
-            }
-
-            let added = null;
-            for (let i = 0; i < 8 && !added; i++) {
-                if (i) {
-                    await waitMs(100);
-                }
-
-                const rows = domainEntriesCore(gate.targetDomain);
-                added = rows.find(r => r.object !== gate.targetObject &&
-                    r.metadata === donor.metadata) || null;
-            }
-
-            if (!added) {
-                throw new Error("mounted filesystem not found");
-            }
-
-            nativeWrite(added.entry + 0x20, u64Array(donor.object));
-            nativeWrite(donor.entry + 0x20, u64Array(added.object));
-            swapped = true;
-            await stage("LAUNCH: swapped after " + attempt + " steps code=0x" +
-                added.object.toString(16) + " donor=0x" +
-                donor.object.toString(16));
+        if (committed !== 0) {
+            throw new Error("pre-retire save commit failed: 0x" +
+                committed.toString(16));
         }
     } finally {
-        try {
-            if (state.originalHeader !== undefined) {
-                const header = readU32(nativeCopy(row.request, 4), 0);
-
-                if (header === 0xffffffff) {
-                    nativeWrite(row.request, u32Array(state.originalHeader));
-                }
-            }
-
-            nativeWrite(row.address + 0x30, u32Array(originalWait));
-            cancelThread(gate.pool[0].handle);
-        } catch (error) {
-            await stage("LAUNCH: restore failed: " + error.message);
-        }
-        delete globalThis.__GATE;
-        await waitMs(20);
+        closeHandle(saveMount.handle);
     }
 
-    if (!swapped) {
-        throw new Error("launch did not reach the CodeFS mount");
-    }
-
-    let exited = 0xea01;
-    for (let i = 0; i < 400; i++) {
-        exited = waitRawThread(worker.handle, 100000000n);
-
-        if (exited === 0) {
-            break;
-        }
-
-        await waitMs(25);
-    }
-    closeRawThread(worker.handle);
-    const magic = bytesToHex([cu8(packet + 0x10n), cu8(packet + 0x11n),
-        cu8(packet + 0x12n), cu8(packet + 0x13n)]);
-    const result = cu32(packet + 0x18n);
-    const pid = cu64(packet + 0x20n);
-    await stage("LAUNCH: reply magic=" + magic + " result=0x" +
-        result.toString(16) + " pid=" + pid + " exited=0x" +
-        Number(exited).toString(16));
-    return {swapped, result, pid, magic, exited};
+    input.saveCommitted = true;
+    await stage("DONOR: save write-through committed");
 }
+
+
 
 function findSvcStub(imm) {
     // The SDK stub table is ordered by SVC number.  Signal/clear sit near
@@ -1586,10 +1638,18 @@ function _createEventPair() {
 async function gateParkEvent(input, event, gateOverride = null) {
     const gate = gateOverride || await readGateInfo(input);
     const row = gate.row;
+    const before = await waitForGateSettled(input, gate, "event park settle");
 
-    if (row.state !== 1 || !gate.waiters.includes(row.parent)) {
-        throw new Error("row is not idle on a known waiter");
+    if (!isSettledSession(before, gate.waiters)) {
+        throw new Error("row is not idle on a known waiter (state=" +
+            before.state + " parent=0x" + before.parent.toString(16) + ")");
     }
+
+    row.state = before.state;
+    row.parent = before.parent;
+    row.wait = before.wait;
+    row.receive = before.receive;
+    row.receiveResult = before.receiveResult;
 
     if (row.wait !== row.receive || row.tag !== 1 || row.capacity !== 0x100) {
         throw new Error("row shape differs");
@@ -1613,14 +1673,15 @@ async function gateParkEvent(input, event, gateOverride = null) {
     await input.compareWriteFsMemory(row.address + 0x30,
                                      u32Array(row.wait), u32Array(event.handle), "event park");
     cancelThread(gate.pool[0].handle);
+    const parkDeadline = Date.now() + 2000;
     let armed = false;
-    for (let i = 0; i < 100; i++) {
-        const b = await input.readFsMemory(row.address, 0x88, "event park poll");
+    while (Date.now() < parkDeadline) {
+        const current = await waitForGateSettled(input, gate, "event park poll", 2000);
 
-        if (readU32(b, 0x40) === 1 &&
-            readU32(b, 0x30) === event.handle &&
-            gate.waiters.includes(readU64(b, 0x28))) {
-            armed = true; break;
+        if (isSettledSession(current, gate.waiters) &&
+            current.wait === event.handle) {
+            armed = true;
+            break;
         }
 
         await waitMs(10);
@@ -1632,7 +1693,7 @@ async function gateParkEvent(input, event, gateOverride = null) {
                                              u32Array(event.handle), u32Array(originalWait),
                                              "event park rollback");
             cancelThread(gate.pool[0].handle);
-        } catch (error) { /* best effort */ }
+        } catch{ /* best effort */ }
         throw new Error("event park did not re-arm");
     }
 
@@ -1640,148 +1701,451 @@ async function gateParkEvent(input, event, gateOverride = null) {
     return gate;
 }
 
-async function _launchEvent(input) {
-    const shell = globalThis.__AUTOLOADER_PM_SHELL;
 
-    if (!shell) {
-        throw new Error("no pm:shell handle");
+
+
+// Export the seven fsp-srv API worker threads and verify their identities.
+// Cancelling all seven is what rebuilds the kernel wait array at the gate
+// boundary; cancelling only one leaves the FS server waiting on a stale
+// snapshot and can wedge every later synchronous FS storage request.
+async function exportGateWorkers(input, notifier, gate) {
+    if (!gate || !Array.isArray(gate.fsWorkers) || gate.fsWorkers.length !== 7) {
+        throw new Error("FS API worker group is missing for the gate");
     }
 
-    const notifier = globalThis.__AUTOLOADER_CTX.notifier;
+    const workers = [];
+    for (const node of gate.fsWorkers) {
+        const current = await input.readFsMemory(node.address, 0x1c0,
+                                                 "gate api worker " + node.id);
+        const valid = current[0x40] === 3 &&
+            readU64(current, 0x58) === 0xc000 &&
+            readU64(current, 0x60) === 0 &&
+            readU64(current, 0x68) === node.entry &&
+            readU32(current, 0x1b0) === node.handle &&
+            readU64Big(current, 0x1b8) === node.id;
 
-    if (!notifier.eventWrite || !notifier.eventRead) {
-        throw new Error("no qualified event copies");
+        if (!valid) {
+            throw new Error("FS API worker changed before gate export: " + node.id);
+        }
+
+        const copy = await exportSmHandle(input, notifier, node.handle);
+
+        if (!copy || !copy.handle) {
+            throw new Error("could not export FS API worker " + node.id);
+        }
+
+        const out = allocPage(0x20);
+        write64(out, 0n);
+        const rc = Number(call_rop(sdkBase() + 0x168c74n, out,
+                                   BigInt(copy.handle))) >>> 0;
+        const threadId = read64(out);
+
+        if (rc !== 0 || threadId !== node.id) {
+            try {
+                closeHandle(copy.handle);
+            } catch { /* best effort */ }
+            throw new Error("FS API worker identity differs: rc=0x" +
+                rc.toString(16) + " got=0x" + threadId.toString(16) +
+                " expected=0x" + node.id.toString(16));
+        }
+
+        const handle = Number(copy.handle);
+        workers.push({address: node.address, sourceHandle: node.handle,
+            id: node.id, entry: node.entry, handle});
+
+        if (!Array.isArray(globalThis.__AUTOLOADER_WORKER_HANDLES)) {
+            globalThis.__AUTOLOADER_WORKER_HANDLES = [];
+        }
+
+        globalThis.__AUTOLOADER_WORKER_HANDLES.push(handle);
+    }
+    return workers;
+}
+
+// Full LoaderGate port: park the bound Loader session on the notifier event,
+// inject one-shot waiter selections, cancel the seven FS API workers to force
+// the kernel wait array to rebuild, wait for every transition to settle, and
+// restore the original wait word only after the queued burst is drained.
+class LoaderGate {
+    constructor(input, info, event, readiness, apiWorkers) {
+        this.input = input;
+        this.info = info;
+        this.row = info.row;
+        this.event = event;
+        this.readiness = readiness;
+        this.apiWorkers = apiWorkers;
+        this.waiters = info.waiters;
+        this.targetDomain = info.targetDomain;
+        this.targetId = info.targetId;
+        this.targetObject = info.targetObject;
+        this.park = event.sourceHandle;
+        this.parked = false;
+        this.outstanding = null;
     }
 
-    const event = {handle: notifier.handle, read: notifier.eventRead,
-        write: notifier.eventWrite};
-    await stage("EVENT: park=0x" + event.handle.toString(16) +
-        " write=0x" + event.write.toString(16));
-    const gate = await gateParkEvent(input, event);
-    const state = globalThis.__GATE;
-    const row = gate.row;
-    const originalWait = state.originalWait;
-    await stage("EVENT: parked row=0x" + row.address.toString(16));
-    const packet = allocPage(0x2000);
-    prepPacket(packet, 4, 14, [[16, 0x49434653], [24, 0]]);
-    write32(packet + 0x20n, 0x10n);
-    write64(packet + 0x28n, RO_TITLE);
-    write8(packet + 0x30n, 3n);
-    const donor = await captureDonor(input);
-    const scheduling = borrowThreadScheduling();
+    async inspect(parked = true) {
+        const b = await this.input.readFsMemory(this.row.address, 0x88,
+                                                "gate inspect");
+        const valid = readU64(b, 0) === this.row.vptr &&
+            readU64(b, 0x70) === this.row.domain &&
+            readU64(b, 0x78) === this.row.metadata &&
+            readU32(b, 0x48) === this.row.receive &&
+            readU64(b, 0x60) === this.row.request &&
+            readU64(b, 0x68) === 0x100;
+        const wait = readU32(b, 0x30);
+        const expectedWait = parked ? this.park : this.row.wait;
 
-    if (!scheduling) {
-        throw new Error("no thread scheduling available");
+        if (!valid) {
+            throw new Error("bound loader session changed");
+        }
+
+        if (wait !== expectedWait) {
+            throw new Error("loader wait word changed: wait=0x" +
+                wait.toString(16) + " expected=0x" +
+                expectedWait.toString(16));
+        }
+
+        return {parent: readU64(b, 0x28), state: readU32(b, 0x40),
+            receiveResult: readU32(b, 0x44), wait};
     }
 
-    const frame = buildRawFrame([{fn: IPC_SEND_DISPATCHER,
-        args: [BigInt(shell), packet, 0x1000n, 0n]}]);
-    const worker = launchRawWorker(frame.frame, scheduling);
-
-    if (worker.rc !== 0) {
-        throw new Error("worker create failed 0x" +
-        worker.rc.toString(16));
+    async selections() {
+        const bytes = await this.input.readFsMemory(this.waiters[0] + 0x10,
+                                                    6 * 0x110 + 8,
+                                                    "gate selections");
+        return this.waiters.map((_, index) => readU64(bytes, index * 0x110));
     }
 
-    await stage("EVENT: worker=0x" + worker.handle.toString(16));
-    let swapped = false;
-    try {
-        for (let step = 0; step < 40 && !swapped; step++) {
-            const workerExit = waitRawThread(worker.handle, 0);
+    async pending() {
+        const result = waitEventZero(this.readiness.handle);
 
-            if (workerExit === 0) {
-                await stage("EVENT: worker exited result=0x" +
-                    cu32(packet + 0x18n).toString(16) + " pid=" +
-                    cu64(packet + 0x20n));
-                break;
+        if (result !== 0 && result !== 0xea01) {
+            throw new Error("server readiness check failed: 0x" +
+                result.toString(16));
+        }
+
+        return result === 0;
+    }
+
+    cancelWorkers() {
+        for (const worker of this.apiWorkers) {
+            const rc = cancelThread(worker.handle);
+
+            if (rc !== 0) {
+                throw new Error("FS API worker cancel failed: 0x" +
+                    rc.toString(16));
+            }
+        }
+    }
+
+    async parkSession() {
+        const before = await waitForSettledSession(() => this.inspect(false), this.waiters);
+
+        if (!isSettledSession(before, this.waiters)) {
+            throw new Error("gate session is not idle on a known waiter (state=" +
+                before.state + " parent=0x" + before.parent.toString(16) + ")");
+        }
+
+        this.row.parent = before.parent;
+        this.row.wait = before.wait;
+        this.row.state = before.state;
+        this.row.receiveResult = before.receiveResult;
+
+        if (this.row.wait !== this.row.receive || this.row.tag !== 1 ||
+            this.row.capacity !== 0x100) {
+            throw new Error("loader row shape differs");
+        }
+
+        await this.input.compareWriteFsMemory(this.row.address + 0x30,
+                                              u32Array(this.row.wait),
+                                              u32Array(this.park),
+                                              "gate park wait");
+        this.parked = true;
+        this.cancelWorkers();
+        const after = await waitForSettledSession(() => this.inspect(true), this.waiters);
+
+        if (!isSettledSession(after, this.waiters)) {
+            throw new Error("parked gate did not settle (state=" + after.state +
+                " parent=0x" + after.parent.toString(16) + ")");
+        }
+
+        await this.step({empty: true});
+        return after;
+    }
+
+    async step({empty = false} = {}) {
+        if (!this.parked || this.outstanding) {
+            throw new Error("gate is not parked or an earlier step is unresolved");
+        }
+
+        const before = await waitForSettledSession(() => this.inspect(true), this.waiters);
+        let ready = isSettledSession(before, this.waiters);
+        let pending = null;
+
+        if (ready) {
+            pending = await this.pending();
+            ready = pending === !empty;
+        }
+
+        if (!ready) {
+            throw new Error((empty ?
+                "an empty idle session is required to rebuild the wait array" :
+                "a queued request on an idle parked session is required") +
+                " (state=" + before.state + " parent=0x" +
+                before.parent.toString(16) + " receiveResult=" +
+                before.receiveResult + " pending=" + pending + ")");
+        }
+
+        const original = await this.input.readFsMemory(this.row.request, 4,
+                                                       "gate request header");
+        const step = {empty, original, attempts: [], started: Date.now()};
+        const masked = [0xff, 0xff, 0xff, 0xff];
+        this.outstanding = step;
+        await this.input.compareWriteFsMemory(this.row.request, original, masked,
+                                              "gate request header mask");
+        const deadline = Date.now() + GATE_SETTLE_TIMEOUT_MS;
+        let tries = 0;
+        let last = {state: "?", parent: "?", receiveResult: "?",
+            header: 0, tries: 0};
+
+        while (tries < 1000 && Date.now() < deadline) {
+            tries++;
+            const selected = await this.selections();
+            const session = await this.inspect(true);
+            let epoch = null;
+
+            if (this.waiters.includes(session.parent)) {
+                const raw = await this.input.readFsMemory(session.parent + 0x18, 8,
+                                                          "gate waiter epoch");
+                epoch = readU64Big(raw, 0).toString();
             }
 
-            const rowBefore = await input.readFsMemory(row.address, 0x88,
-                                                       "event row");
-            await stage("EVENT: wake " + step +
-                " state=" + readU32(rowBefore, 0x40) +
-                " rr=" + readU32(rowBefore, 0x44) +
-                " wait=0x" + readU32(rowBefore, 0x30).toString(16) +
-                " parent=0x" + readU64(rowBefore, 0x28).toString(16));
-            // Let FS process exactly one queued loader message.
-            await stage("EVENT: wake " + step + " a");
-            const clear1 = clearEvent(event.write);
-            const signal1 = signalEvent(event.write);
+            const headerBytes = await this.input.readFsMemory(this.row.request, 4,
+                                                              "gate request header poll");
+            const header = readU32(headerBytes, 0);
+            const injected = step.attempts.filter(a => a.injected).at(-1);
+            last = {state: session.state, parent: session.parent,
+                receiveResult: session.receiveResult, header, tries};
 
-            if (step === 0) {
-                await stage("EVENT: clear1=0x" + clear1.toString(16) +
-                    " signal1=0x" + signal1.toString(16));
+            if (empty && injected && !selected.includes(this.row.address) &&
+                header === 0xffffffff && session.state === 1 &&
+                session.receiveResult === 3 &&
+                this.waiters.includes(session.parent) &&
+                (session.parent !== injected.parent || epoch !== injected.epoch)) {
+                step.rebuilt = {parent: session.parent, epoch,
+                    receiveResult: session.receiveResult};
+                await this.input.compareWriteFsMemory(this.row.request, masked,
+                                                      original,
+                                                      "gate header restore");
+                delete this.outstanding;
+                return step;
             }
 
-            call_rop(sdkBase() + 0x137100n, 100000000n);
-            const clear2 = clearEvent(event.write);
+            if (header !== 0xffffffff && session.state === 1 &&
+                this.waiters.includes(session.parent)) {
+                step.request = await this.input.readFsMemory(this.row.request,
+                                                             0x100,
+                                                             "gate request content");
+                step.finished = Date.now();
+                delete this.outstanding;
 
-            if (step === 0) {
-                await stage("EVENT: clear2=0x" + clear2.toString(16));
+                if (empty) {
+                    throw new Error("unexpected request arrived during idle rebuild");
+                }
+
+                return step;
             }
 
-            call_rop(sdkBase() + 0x137100n, 100000000n);
-            await stage("EVENT: wake " + step + " b");
-            await waitMs(20);
-            const rows = await launchDomainEntries(input, gate.targetDomain,
-                r => r.object !== gate.targetObject &&
-                    r.metadata === donor.metadata);
-            await stage("EVENT: wake " + step + " rows=" + rows.length);
-            const added = rows.find(r => r.object !== gate.targetObject &&
-                r.metadata === donor.metadata);
-
-            if (!added) {
+            if (header !== 0xffffffff || selected.includes(this.row.address) ||
+                session.state !== 1 || !this.waiters.includes(session.parent)) {
+                this.cancelWorkers();
+                await waitMs(GATE_SETTLE_POLL_MS);
                 continue;
             }
 
-            const codeHead = await input.readFsMemory(added.object, 8, "code vptr");
-            const donorHead = await input.readFsMemory(donor.object, 8, "donor vptr");
+            const nowPending = await this.pending();
 
-            if (readU64(codeHead, 0) !== readU64(donorHead, 0)) {
-                throw new Error("filesystem adapter type differs");
+            if (nowPending !== !empty) {
+                throw new Error("server readiness changed during gate step");
             }
 
-            await input.writeFsMemoryUnverified(added.entry + 0x20,
-                                                u64Array(donor.object), "swap code");
-            await input.writeFsMemoryUnverified(donor.entry + 0x20,
-                                                u64Array(added.object), "swap donor");
-            swapped = true;
-            await stage("EVENT: swapped after " + step + " wakes code=0x" +
-                added.object.toString(16) + " donor=0x" +
-                donor.object.toString(16));
-        }
-    } finally {
-        try {
-            await restoreGate(input, gate, event, row, originalWait);
-        } finally {
-            delete globalThis.__GATE;
-            await waitMs(20);
-        }
-    }
-
-    if (!swapped) {
-        throw new Error("event launch did not reach the CodeFS mount");
-    }
-
-    let exited = 0xea01;
-    for (let i = 0; i < 400; i++) {
-        exited = waitRawThread(worker.handle, 100000000n);
-
-        if (exited === 0) {
-            break;
+            const result = await this.injectHolder(session.parent, epoch);
+            step.attempts.push(result);
+            await waitMs(GATE_SETTLE_POLL_MS);
         }
 
-        await waitMs(25);
+        throw new Error("one-shot loader request did not settle (state=" +
+            last.state + " parent=" +
+            (typeof last.parent === "number" ?
+                "0x" + last.parent.toString(16) : last.parent) +
+            " receiveResult=" + last.receiveResult + " header=0x" +
+            Number(last.header).toString(16) + " tries=" + last.tries + ")");
     }
-    closeRawThread(worker.handle);
-    const magic = bytesToHex([cu8(packet + 0x10n), cu8(packet + 0x11n),
-        cu8(packet + 0x12n), cu8(packet + 0x13n)]);
-    const result = cu32(packet + 0x18n);
-    const pid = cu64(packet + 0x20n);
-    await stage("EVENT: reply magic=" + magic + " result=0x" +
-        result.toString(16) + " pid=" + pid + " exited=0x" +
-        Number(exited).toString(16));
-    return {swapped, result, pid, magic, exited};
+
+    async injectHolder(parent, _epoch) {
+        const waiter = await this.input.readFsMemory(parent + 0x10, 0x18,
+                                                     "gate waiter selection");
+        const selected = readU64(waiter, 0);
+
+        if (selected) {
+            return {injected: false, selected};
+        }
+
+        const session = await this.input.readFsMemory(this.row.address, 0x88,
+                                                      "gate parked session");
+        const valid = readU64(session, 0) === this.row.vptr &&
+            readU32(session, 0x30) === this.park &&
+            readU64(session, 0x38) === this.row.tag &&
+            readU32(session, 0x48) === this.row.receive &&
+            readU64(session, 0x60) === this.row.request &&
+            readU64(session, 0x68) === 0x100 &&
+            readU64(session, 0x70) === this.row.domain &&
+            readU64(session, 0x78) === this.row.metadata;
+
+        if (!valid) {
+            throw new Error("parked loader session identity changed");
+        }
+
+        if (readU64(session, 0x28) !== parent ||
+            readU32(session, 0x40) !== 1) {
+            return {injected: false, retry: true,
+                parent: readU64(session, 0x28),
+                state: readU32(session, 0x40)};
+        }
+
+        const headerBytes = await this.input.readFsMemory(this.row.request, 4,
+                                                          "gate request header");
+        const header = readU32(headerBytes, 0);
+
+        if (header !== 0xffffffff) {
+            return {injected: false, acknowledged: true, header};
+        }
+
+        const entry = {injected: false, parent,
+            epoch: readU64Big(waiter, 8).toString(), started: Date.now()};
+        await this.input.writeFsMemoryUnverified(parent + 0x10,
+                                                 u64Array(this.row.address),
+                                                 "gate selector inject");
+        this.cancelWorkers();
+        entry.injected = true;
+        entry.finished = Date.now();
+        return entry;
+    }
+
+    async restore() {
+        if (!this.parked) {
+            return;
+        }
+
+        const session = await waitForSettledSession(() => this.inspect(true), this.waiters);
+
+        if (!isSettledSession(session, this.waiters)) {
+            throw new Error("cannot restore an unsettled gate session (state=" +
+                session.state + " parent=0x" + session.parent.toString(16) +
+                " receiveResult=" + session.receiveResult + ")");
+        }
+
+        if (this.outstanding) {
+            const selectionDeadline = Date.now() + GATE_SETTLE_TIMEOUT_MS;
+            let selected = await this.selections();
+
+            while (selected.includes(this.row.address) &&
+                Date.now() < selectionDeadline) {
+                await waitMs(GATE_SETTLE_POLL_MS);
+                selected = await this.selections();
+            }
+
+            if (selected.includes(this.row.address)) {
+                throw new Error("a gate selection remains pending at 0x" +
+                    this.row.address.toString(16));
+            }
+
+            const settled = await waitForSettledSession(() => this.inspect(true), this.waiters);
+
+            if (!isSettledSession(settled, this.waiters)) {
+                throw new Error("the last gate injection has not settled (state=" +
+                    settled.state + ")");
+            }
+
+            const headerBytes = await this.input.readFsMemory(this.row.request, 4,
+                                                              "gate restore header");
+            const header = readU32(headerBytes, 0);
+
+            if (header === 0xffffffff) {
+                await this.input.compareWriteFsMemory(this.row.request,
+                                                      [0xff, 0xff, 0xff, 0xff],
+                                                      this.outstanding.original,
+                                                      "gate header restore");
+            }
+        }
+
+        await this.input.compareWriteFsMemory(this.row.address + 0x30,
+                                              u32Array(this.park),
+                                              u32Array(this.row.wait),
+                                              "gate wait restore");
+        this.parked = false;
+        const epochBytes = await this.input.readFsMemory(session.parent + 0x18, 8,
+                                                         "gate restore epoch");
+        const epoch = readU64Big(epochBytes, 0);
+        const signaled = signalEvent(this.event.write);
+
+        if (signaled) {
+            throw new Error("gate restore signal failed 0x" +
+                signaled.toString(16));
+        }
+
+        let retired = false;
+        for (let i = 0; i < 30; i++) {
+            const current = await this.inspect(false);
+            let changed = false;
+            try {
+                const raw = await this.input.readFsMemory(session.parent + 0x18, 8,
+                                                          "gate restore epoch poll");
+                changed = readU64Big(raw, 0) !== epoch;
+            } catch { /* parent may have retired */ }
+
+            if (changed || current.state === 2 || current.state === 3 ||
+                current.parent !== session.parent) {
+                retired = true;
+                break;
+            }
+
+            await waitMs(10);
+        }
+
+        if (!retired) {
+            throw new Error("gate event wake did not retire the old wait snapshot");
+        }
+
+        const cleared = clearEvent(this.event.read);
+
+        if (cleared) {
+            throw new Error("gate restore clear failed 0x" +
+                cleared.toString(16));
+        }
+
+        const afterBytes = await this.input.readFsMemory(this.row.address, 0x88,
+                                                         "gate handoff verify");
+        const after = {parent: readU64(afterBytes, 0x28),
+            wait: readU32(afterBytes, 0x30),
+            state: readU32(afterBytes, 0x40),
+            receive: readU32(afterBytes, 0x48)};
+
+        if (after.wait !== after.receive || after.state !== 1 ||
+            !this.waiters.includes(after.parent)) {
+            throw new Error("gate handoff differs: wait=0x" +
+                after.wait.toString(16) + " receive=0x" +
+                after.receive.toString(16) + " state=" + after.state +
+                " parent=0x" + after.parent.toString(16));
+        }
+
+        await stage("HANDOFF: wait=0x" + after.wait.toString(16) +
+            " receive=0x" + after.receive.toString(16) +
+            " state=" + after.state + " parent=0x" +
+            after.parent.toString(16) + " epochRetired=true");
+        this.restoration = {event: true, snapshotRetired: true};
+        return after;
+    }
 }
 
 // Manual, one-request-at-a-time gate loop.  This mirrors the proven
@@ -1798,12 +2162,13 @@ async function launchLoop(input, wantedMount = 2) {
 
     const notifier = globalThis.__AUTOLOADER_CTX.notifier;
 
-    if (!notifier.eventWrite || !notifier.eventRead) {
+    if (!notifier || !notifier.eventWrite || !notifier.eventRead) {
         throw new Error("no qualified event copies");
     }
 
-    const event = {handle: notifier.handle, read: notifier.eventRead,
-        write: notifier.eventWrite};
+    const event = {sourceHandle: notifier.handle, handle: notifier.handle,
+        read: notifier.eventRead, write: notifier.eventWrite};
+    const donor = await captureDonor(input);
     const preGate = await readGateInfo(input);
     const readiness = await exportSmHandle(input, notifier, preGate.row.receive);
 
@@ -1811,62 +2176,94 @@ async function launchLoop(input, wantedMount = 2) {
         throw new Error("could not export the loader readiness handle");
     }
 
-    const gate = await gateParkEvent(input, event, preGate);
+    const apiWorkers = await exportGateWorkers(input, notifier, preGate);
+    const gate = new LoaderGate(input, preGate, event, readiness, apiWorkers);
     const row = gate.row;
-    const originalWait = globalThis.__GATE.originalWait;
-    const packet = allocPage(0x2000);
-    prepPacket(packet, 4, 14, [[16, 0x49434653], [24, 0]]);
-    write32(packet + 0x20n, 0x10n);
-    write64(packet + 0x28n, RO_TITLE);
-    write8(packet + 0x30n, 3n);
-    const donor = await captureDonor(input);
-    const scheduling = borrowThreadScheduling();
-
-    if (!scheduling) {
-        throw new Error("no thread scheduling available");
-    }
-
-    const frame = buildRawFrame([{fn: IPC_SEND_DISPATCHER,
-        args: [BigInt(shell), packet, 0x1000n, 0n]}]);
-    const worker = launchRawWorker(frame.frame, scheduling);
-
-    if (worker.rc !== 0) {
-        throw new Error("worker create failed 0x" +
-        worker.rc.toString(16));
-    }
-
-    globalThis.__LAUNCH = {gate, event, row, originalWait, donor, worker, packet};
-    await stage("LOOP: parked row=0x" + row.address.toString(16) +
-        " donor=0x" + donor.object.toString(16) +
-        " worker=0x" + worker.handle.toString(16));
+    const originalWait = row.wait;
+    const proof = {target: Number(RO_TITLE), wantedMount, parked: false,
+        requests: 0, mounts: 0, swapped: false, restored: false, drained: 0};
+    globalThis.__AUTOLOADER_LAUNCH_PROOF = proof;
+    let failure = null;
     let swapped = false;
     let mounts = 0;
-    let codeMount = null;
-    let beforeRows = null;
-    try {
-        for (let step = 0; step < 40 && !swapped; step++) {
-            const workerExit = waitRawThread(worker.handle, 1n);
+    let savedMountRow = null;
+    let worker = null;
+    let packet = 0;
 
-            if (workerExit === 0) {
-                await stage("LOOP: worker exited result=0x" +
-                    cu32(packet + 0x18n).toString(16) + " pid=" +
-                    cu64(packet + 0x20n));
+    try {
+        await gate.parkSession();
+        proof.parked = true;
+        globalThis.__GATE = {gate: preGate, originalWait, eventPark: true,
+            loaderGate: gate};
+
+        packet = allocPage(0x2000);
+        prepPacket(packet, 4, 14, [[16, 0x49434653], [24, 0]]);
+        write32(packet + 0x20n, 0x10n);
+        write64(packet + 0x28n, RO_TITLE);
+        write8(packet + 0x30n, 3n);
+        const scheduling = borrowThreadScheduling();
+
+        if (!scheduling) {
+            throw new Error("no thread scheduling available");
+        }
+
+        const frame = buildRawFrame([{fn: IPC_SEND_DISPATCHER,
+            args: [BigInt(shell), packet, 0x1000n, 0n]}]);
+        worker = launchRawWorker(frame.frame, scheduling);
+
+        if (worker.rc !== 0) {
+            throw new Error("worker create failed 0x" +
+                worker.rc.toString(16));
+        }
+
+        globalThis.__LAUNCH = {gate, event, row, originalWait, donor, worker,
+            packet};
+        await stage("LOOP: parked row=0x" + row.address.toString(16) +
+            " donor=0x" + donor.object.toString(16) +
+            " worker=0x" + worker.handle.toString(16));
+
+        const launchDeadline = Date.now() + 240000;
+        let workerExited = false;
+
+        for (let stepIndex = 0; stepIndex < 160 && !swapped; stepIndex++) {
+            if (waitRawThread(worker.handle, 1n) === 0) {
+                workerExited = true;
                 break;
             }
 
-            const rowBefore = await input.readFsMemory(row.address, 0x88,
-                                                       "loop row");
-            await stage("LOOP: wake " + step +
-                " state=" + readU32(rowBefore, 0x40) +
-                " rr=" + readU32(rowBefore, 0x44) +
-                " wait=0x" + readU32(rowBefore, 0x30).toString(16) +
-                " parent=0x" + readU64(rowBefore, 0x28).toString(16));
-            const reqHex = bytesToHex(await input.readFsMemory(row.request, 0x100, "loop request"));
-            const req = parseDomainRequest(reqHex);
-            const targetMount = req.kind === "request" &&
-                req.object === gate.targetId && req.command === 0 &&
+            while (!(await gate.pending())) {
+                if (waitRawThread(worker.handle, 1n) === 0) {
+                    workerExited = true;
+                    break;
+                }
+
+                if (Date.now() >= launchDeadline) {
+                    throw new Error("PM launch did not reach the parked FS session");
+                }
+
+                await waitMs(5);
+            }
+
+            if (workerExited) {
+                break;
+            }
+
+            const before = await launchDomainEntries(input, gate.targetDomain);
+            const step = await gate.step();
+            proof.requests++;
+            const req = parseDomainRequest(bytesToHex(step.request));
+            const after = await launchDomainEntries(input, gate.targetDomain);
+            const added = after.filter(a => !before.some(b =>
+                b.entry === a.entry && b.object === a.object));
+            const mountRequest = req.kind === "request" &&
+                req.object === gate.targetId && req.command === 0;
+            const targetMount = mountRequest &&
                 req.input && req.input[0] === 1 && req.input[1] === 3 &&
-                readU64(req.input, 8) === Number(RO_TITLE);
+                readU64Big(req.input, 8) === RO_TITLE;
+
+            if (mountRequest && !targetMount) {
+                throw new Error("queued CodeFS mount is not the selected native target");
+            }
 
             if (req.kind === "request" || req.kind === "close") {
                 await stage("LOOP: req " + req.kind + " id=0x" +
@@ -1877,93 +2274,151 @@ async function launchLoop(input, wantedMount = 2) {
                 await stage("LOOP: req " + req.kind);
             }
 
-            if (targetMount) {
-                mounts++;
-                beforeRows = await launchDomainEntries(input, gate.targetDomain);
-                await stage("LOOP: mount " + mounts + " before=" +
-                    beforeRows.map(r => "0x" + r.object.toString(16) +
-                        "@0x" + r.entry.toString(16) + "/m0x" +
-                        r.metadata.toString(16)).join(","));
-            }
-
-            clearEvent(event.write);
-            signalEvent(event.write);
-            call_rop(sdkBase() + 0x137100n, 100000000n);
-            clearEvent(event.write);
-            call_rop(sdkBase() + 0x137100n, 100000000n);
-
             if (!targetMount) {
                 continue;
             }
 
-            const rows = await launchDomainEntries(input, gate.targetDomain);
-            const addedRows = rows.filter(a => !beforeRows.some(b =>
-                b.entry === a.entry && b.object === a.object));
+            mounts++;
+            proof.mounts = mounts;
+            await stage("LOOP: mount " + mounts + " before=" +
+                before.map(r => "0x" + r.object.toString(16) +
+                    "@0x" + r.entry.toString(16) + "/m0x" +
+                    r.metadata.toString(16)).join(","));
             await stage("LOOP: mount " + mounts + " after=" +
-                rows.map(r => "0x" + r.object.toString(16) +
+                after.map(r => "0x" + r.object.toString(16) +
                     "@0x" + r.entry.toString(16) + "/m0x" +
                     r.metadata.toString(16)).join(",") + " added=" +
-                addedRows.length + " " + addedRows.map(r =>
+                added.length + " " + added.map(r =>
                 "0x" + r.object.toString(16) + "@0x" +
                     r.entry.toString(16)).join(",") +
                 " donor=0x" + donor.object.toString(16) +
                 " target=0x" + gate.targetObject.toString(16) +
-                (codeMount ? " saved=0x" + codeMount.object.toString(16) +
-                    "@0x" + codeMount.entry.toString(16) : ""));
+                (savedMountRow ? " saved=0x" + savedMountRow.object.toString(16) +
+                    "@0x" + savedMountRow.entry.toString(16) : ""));
+
+            if (added.length) {
+                savedMountRow = added[0];
+            }
 
             if (mounts !== wantedMount) {
-                if (addedRows.length) {
-                    codeMount = addedRows[0];
-                }
-
                 continue;
+            }
+
+            const compatible = r => r.metadata === donor.metadata &&
+                r.object !== donor.object && r.object !== gate.targetObject;
+            const selected = added.find(compatible) ||
+                after.find(compatible) ||
+                (savedMountRow && after.find(r =>
+                    r.entry === savedMountRow.entry && compatible(r))) ||
+                added[0];
+
+            if (!selected) {
+                await stage("LOOP: mount " + mounts +
+                    " has no filesystem row");
+                continue;
+            }
+
+            if (!compatible(selected)) {
+                throw new Error("target mount row is not compatible with the donor");
             }
 
             const donorNow = await input.readFsMemory(donor.entry, 0x30,
                                                       "donor refresh");
-            donor.object = readU64(donorNow, 0x20);
-            donor.metadata = readU64(donorNow, 0x28);
+
+            if (!sameBytes(donorNow.slice(0x18), donor.entryTail)) {
+                throw new Error("donor domain entry changed before the exchange");
+            }
+
             await stage("LOOP: donor live object=0x" +
                 donor.object.toString(16) + " metadata=0x" +
                 donor.metadata.toString(16));
-            let added = addedRows.find(r => r.metadata === donor.metadata &&
-                r.object !== donor.object && r.object !== gate.targetObject) ||
-                rows.find(r => r.metadata === donor.metadata &&
-                    r.object !== donor.object &&
-                    r.object !== gate.targetObject) ||
-                (codeMount && rows.find(r => r.entry === codeMount.entry &&
-                    r.metadata === donor.metadata &&
-                    r.object !== donor.object)) ||
-                addedRows[0];
-
-            if (!added) {
-                await stage("LOOP: mount " + mounts + " has no filesystem row");
-                continue;
-            }
 
             await stage("LOOP: exchange code=0x" +
-                added.object.toString(16) + " entry=0x" +
-                added.entry.toString(16) + " mount=" + mounts);
-            const codeHead = await input.readFsMemory(added.object, 8, "code vptr");
+                selected.object.toString(16) + " entry=0x" +
+                selected.entry.toString(16) + " mount=" + mounts);
+            const codeHead = await input.readFsMemory(selected.object, 8, "code vptr");
             const donorHead = await input.readFsMemory(donor.object, 8, "donor vptr");
 
-            if (readU64(codeHead, 0) !== readU64(donorHead, 0)) {
+            if (readU64(codeHead, 0) !== donor.vptr ||
+                readU64(donorHead, 0) !== donor.vptr) {
                 throw new Error("filesystem adapter type differs");
             }
 
-            await input.writeFsMemoryUnverified(added.entry + 0x20,
-                                                u64Array(donor.object), "swap code");
-            await input.writeFsMemoryUnverified(donor.entry + 0x20,
-                                                u64Array(added.object), "swap donor");
+            await input.compareWriteFsMemory(selected.entry + 0x20,
+                                             u64Array(selected.object),
+                                             u64Array(donor.object), "swap code");
+            try {
+                await input.compareWriteFsMemory(donor.entry + 0x20,
+                                                 u64Array(donor.object),
+                                                 u64Array(selected.object), "swap donor");
+            } catch (error) {
+                const donorStill = await input.readFsMemory(donor.entry + 0x20, 8,
+                                                            "donor rollback check");
+
+                if (readU64(donorStill, 0) !== donor.object) {
+                    throw new Error("donor write failed without restoration");
+                }
+
+                await input.compareWriteFsMemory(selected.entry + 0x20,
+                                                 u64Array(donor.object),
+                                                 u64Array(selected.object),
+                                                 "swap code rollback");
+                throw error;
+            }
+
+            const codeRefs = await input.readFsMemory(selected.entry + 0x18, 16,
+                                                      "swap code refs");
+            const donorRefs = await input.readFsMemory(donor.entry + 0x18, 16,
+                                                       "swap donor refs");
+            const codeEntryOwner = readU64(codeRefs, 0);
+            const codeEntryObject = readU64(codeRefs, 8);
+            const donorEntryOwner = readU64(donorRefs, 0);
+            const donorEntryObject = readU64(donorRefs, 8);
+
+            if (codeEntryOwner !== gate.targetDomain ||
+                codeEntryObject !== donor.object ||
+                donorEntryOwner !== donor.domain ||
+                donorEntryObject !== selected.object) {
+                throw new Error("owning-reference exchange did not verify");
+            }
+
             swapped = true;
-            await stage("LOOP: swapped after " + step + " wakes code=0x" +
-                added.object.toString(16) + " donor=0x" +
+            proof.swapped = true;
+            proof.code = {entry: selected.entry, object: selected.object};
+            await stage("LOOP: swapped after " + stepIndex + " wakes code=0x" +
+                selected.object.toString(16) + " donor=0x" +
                 donor.object.toString(16));
         }
+    } catch (error) {
+        failure = error;
     } finally {
+        proof.outstanding = Boolean(gate.outstanding);
         try {
-            await drainLoaderRequests(gate, event, readiness);
-            await restoreGate(input, gate, event, row, originalWait);
+            const drain = await drainLoaderRequests(gate);
+            proof.drained = drain.drained;
+
+            if (drain.error) {
+                proof.drainError = drain.error;
+            }
+        } catch (error) {
+            proof.drainError = error && error.message ? error.message : String(error);
+        }
+        try {
+            await gate.restore();
+            proof.restored = true;
+        } catch (error) {
+            const message = error && error.message ? error.message : String(error);
+            proof.restoreError = message;
+
+            if (failure) {
+                try {
+                    failure.restoreError = message;
+                    failure.message = String(failure.message || failure) +
+                        " [gate restore also failed: " + message + "]";
+                } catch{ /* keep the original */ }
+            } else {
+                failure = error;
+            }
         } finally {
             delete globalThis.__GATE;
             delete globalThis.__LAUNCH;
@@ -1971,7 +2426,30 @@ async function launchLoop(input, wantedMount = 2) {
         }
     }
 
-    if (!swapped) {
+    if (failure) {
+        if (typeof failure !== "object") {
+            failure = new Error(String(failure));
+        }
+
+        if (readiness && readiness.handle) {
+            try {
+                closeHandle(readiness.handle);
+            } catch{ /* best effort */ }
+        }
+
+        try {
+            failure.message = (failure.message ? failure.message : String(failure)) +
+                " (launch: parked=" + proof.parked + " mounts=" + proof.mounts +
+                " swapped=" + proof.swapped + " restored=" + proof.restored +
+                " requests=" + proof.requests + " drained=" + proof.drained +
+                (proof.drainError ? " drainError=" + proof.drainError : "") +
+                (proof.restoreError ? " restoreError=" + proof.restoreError : "") + ")";
+        } catch{ /* keep the original */ }
+        globalThis.__AUTOLOADER_LAUNCH_PROOF = proof;
+        throw failure;
+    }
+
+    if (!swapped || !worker) {
         throw new Error("event launch did not reach the CodeFS mount");
     }
 
@@ -1990,7 +2468,12 @@ async function launchLoop(input, wantedMount = 2) {
     if (readiness && readiness.handle) {
         try {
             closeHandle(readiness.handle);
-        } catch (error) { /* best effort */ }
+        } catch{ /* best effort */ }
+    }
+
+    if (exited !== 0) {
+        throw new Error("PM launch worker did not finish in time (exit=0x" +
+            Number(exited).toString(16) + ")");
     }
 
     const magic = bytesToHex([cu8(packet + 0x10n), cu8(packet + 0x11n),
@@ -2000,6 +2483,15 @@ async function launchLoop(input, wantedMount = 2) {
     await stage("LOOP: reply magic=" + magic + " result=0x" +
         result.toString(16) + " pid=" + pid + " exited=0x" +
         Number(exited).toString(16));
+
+    if (result !== 0) {
+        throw new Error("PM LaunchTitle failed result=0x" + result.toString(16));
+    }
+
+    if (!(pid > 1 && pid < 0x1000000)) {
+        throw new Error("implausible launched pid " + pid);
+    }
+
     globalThis.__AUTOLOADER_RESULT = {result, pid, magic, complete: true};
     return "OK result=0x" + result.toString(16) + " pid=" + pid +
         " magic=" + magic;
@@ -2076,7 +2568,7 @@ async function launchFinish(input) {
                                                 u32Array(L.originalWait), "gate restore");
             signalEvent(L.event.write);
             clearEvent(L.event.write);
-        } catch (error) { /* best effort */ }
+        } catch{ /* best effort */ }
         delete globalThis.__LAUNCH;
         delete globalThis.__GATE;
         globalThis.__AUTOLOADER_RESULT = {error: "PM launch failed",
@@ -2085,7 +2577,7 @@ async function launchFinish(input) {
     }
 
     const rows = await launchDomainEntries(input, L.gate.targetDomain,
-        r => r.object !== L.gate.targetObject &&
+                                           r => r.object !== L.gate.targetObject &&
             r.metadata === L.donor.metadata);
     await stage("FINISH: rows=" + rows.length + " " + rows.map(r =>
         "0x" + r.object.toString(16)).join(","));
@@ -2138,53 +2630,63 @@ async function launchFinish(input) {
         " magic=" + magic;
 }
 
-async function stageDonor(input) {
-    const save = input.savedHandle;
-
-    if (!save) {
-        throw new Error("no mounted save handle");
-    }
-
-    const policy = parseHex(RO_POLICY_HEX);
-    let payload = parseHex(RO_PAYLOAD_HEX);
-    let payloadSource = "embedded proof";
+async function stageDonor(input, sdHandle = null) {
+    const sd = sdHandle || await openSdCard(input.domainSession);
+    const ownsSd = !sdHandle;
     try {
-        const sd = await openSdCard(input.domainSession);
-        try {
-            for (const path of ["/kaihen/bin/ro/main", "/kaihen/ro/main"]) {
-                try {
-                    const full = readFileAll(sd, path);
+        const policy = parseHex(RO_POLICY_HEX);
+        let payload = null;
+        let payloadSource = "";
+        for (const path of ["/kaihen/bin/ro/main", "/kaihen/ro/main"]) {
+            try {
+                const full = readFileAll(sd, path);
 
-                    if (full.bytes.length > 0x1000) {
-                        payload = full.bytes;
-                        payloadSource = "sdcard " + path;
-                        break;
-                    }
-                } catch (error) { /* try the next path */ }
+                if (full.bytes.length > 0x1000) {
+                    payload = full.bytes;
+                    payloadSource = "sdcard " + path;
+                    break;
+                }
+            } catch { /* try the next path */ }
+        }
+
+        if (!payload) {
+            throw new Error("SD card is missing kaihen/bin/ro/main; copy packages/sdcard/contents to the card root");
+        }
+
+        await stage("DONOR: /main source=" + payloadSource +
+            " size=" + payload.length);
+        await stage("DONOR: policy=" + policy.length + " payload=" + payload.length);
+        // Donor root preflight: reject other code-module names at the SD root
+        // that the Loader could read from the donor domain.
+        const reserved = ["rtld", "sdk"];
+        for (let index = 0; index < 10; index++) {
+            reserved.push("subsdk" + index);
+        }
+        for (const name of reserved) {
+            if (ipcGetEntryType(sd, "/" + name).error === 0) {
+                throw new Error("donor root unexpectedly contains /" + name);
             }
-        } finally {
+        }
+        // The donor pair lives at the SD root; the save partition stays
+        // untouched (cleanup wipes legacy save-root leftovers).
+        writeFileAll(sd, "/main.npdm", policy, {replace: true, reuse: true});
+        await stage("DONOR: verified /main.npdm");
+        writeFileAll(sd, "/main", payload, {replace: true, reuse: true});
+        await stage("DONOR: verified /main");
+        const committed = Number(ipcCommit(sd)) >>> 0;
+
+        if (committed !== 0) {
+            throw new Error("donor SD commit failed: 0x" +
+                committed.toString(16));
+        }
+
+        return "OK policy=" + policy.length + " payload=" + payload.length +
+            " medium=sd";
+    } finally {
+        if (ownsSd) {
             closeHandle(sd);
         }
-    } catch (error) {
-        await stage("DONOR: SD RO frontend unavailable: " + error.message);
     }
-    await stage("DONOR: /main source=" + payloadSource +
-        " size=" + payload.length);
-    await stage("DONOR: policy=" + policy.length + " payload=" + payload.length);
-    const before = ipcListDirectory(save, "/", 3);
-    await stage("DONOR: save entries=" + before.entries.length +
-        " error=" + before.error);
-    writeFileAll(save, "/main.npdm", policy, {replace: true});
-    await stage("DONOR: verified /main.npdm");
-    writeFileAll(save, "/main", payload, {replace: true});
-    await stage("DONOR: verified /main");
-    const after = ipcListDirectory(save, "/", 3);
-    for (const entry of after.entries) {
-        if (entry.name === "main" || entry.name === "main.npdm") {
-            await stage("DONOR: /" + entry.name + " size=" + entry.size);
-        }
-    }
-    return "OK policy=" + policy.length + " payload=" + payload.length;
 }
 
 function readFileBytes(handle, offset, size) {
@@ -2228,87 +2730,220 @@ function readFileBytes(handle, offset, size) {
     return bytes;
 }
 
-async function findLoaderRoot(input) {
-    const layout = input.domainLayout || {};
-    const table = Number(layout.table || 0);
-    const rootVptr = Number(layout.rootVptr || 0);
-    const ownId = Number(input.domainSession.rootObj);
+const LOADER_ROOT_DOMAIN_VTABLE_A = 0x28e0;
+const LOADER_ROOT_DOMAIN_VTABLE_B = 0x2938;
+const LOADER_ROOT_VTABLE = 0x1ea0;
+const LOADER_ROOT_METADATA = 0x5880;
+const LOADER_ROOT_TABLE_PAGE = 0x4000;
+const LOADER_ROOT_ENTRY = 0x30;
+const LOADER_ROOT_SCAN_CHUNK = 0x4000;
+const LOADER_ROOT_WINDOW_MIN = 0x100000000;
+const LOADER_ROOT_WINDOW_MAX = 0x8000000000;
 
-    if (!table || !rootVptr || !ownId) {
-        throw new Error("missing domain layout");
+function loaderRootCaptureRange(layout, address, length) {
+    return Number.isSafeInteger(address) && Number.isSafeInteger(length) &&
+        length >= 0 && address >= layout.captureStart &&
+        address + length <= layout.captureEnd;
+}
+
+function loaderRootPointer(address) {
+    return Number.isSafeInteger(address) && address >= LOADER_ROOT_WINDOW_MIN &&
+        address < LOADER_ROOT_WINDOW_MAX && address % 8 === 0;
+}
+
+export function loaderRootTableCandidates(bytes, table, metadataWanted) {
+    const candidates = [];
+    const limit = Math.min(bytes.length, LOADER_ROOT_TABLE_PAGE);
+
+    for (let offset = 0; offset + LOADER_ROOT_ENTRY <= limit; offset += LOADER_ROOT_ENTRY) {
+        const owner = readU64(bytes, offset + 0x18);
+        const object = readU64(bytes, offset + 0x20);
+        const metadata = readU64(bytes, offset + 0x28);
+
+        if (owner && object && metadata === metadataWanted) {
+            candidates.push({id: offset / LOADER_ROOT_ENTRY + 1,
+                entry: table + offset, owner, object, rowOffset: offset, metadata});
+        }
+    }
+    return candidates;
+}
+
+export function sameLoaderRootCandidates(left, right) {
+    if (left.length !== right.length) {
+        return false;
     }
 
-    const ownEntry = table + (ownId - 1) * 0x30;
-    const ownEntryBytes = await input.readFsMemory(ownEntry, 0x30,
-                                                   "loader-root own entry");
-    const ownObject = readU64(ownEntryBytes, 0x20);
-    const ownHeader = await input.readFsMemory(ownObject, 0x40,
-                                               "loader-root own object");
-    const ownVptr = readU64(ownHeader, 0);
-    const targetVptr = ownVptr + 0x1ea0;
-    await stage("LOADER: own=0x" + ownObject.toString(16) +
-        " ownVptr=0x" + ownVptr.toString(16) +
-        " targetVptr=0x" + targetVptr.toString(16));
-    let found = 0;
-    const chunk = 0x3000;
-    const total = 0x4000 * 0x30;
-    for (let base = 0; base < total && !found; base += chunk) {
-        const bytes = await input.readFsMemory(table + base, chunk,
-                                               "loader-root table " + base.toString(16));
-        for (let off = 0; off + 0x30 <= bytes.length; off += 0x30) {
-            const object = readU64(bytes, off + 0x20);
+    for (let i = 0; i < left.length; i++) {
+        if (left[i].id !== right[i].id || left[i].entry !== right[i].entry ||
+            left[i].owner !== right[i].owner || left[i].object !== right[i].object) {
+            return false;
+        }
+    }
+    return true;
+}
 
-            if (!object || object === ownObject) {
-                continue;
-            }
+export async function validateLoaderRootCandidate(input, layout, candidate) {
+    if (!loaderRootPointer(candidate.owner) ||
+        !loaderRootCaptureRange(layout, candidate.owner, 0x20)) {
+        return false;
+    }
 
-            if (object < 0x100000000 || object > 0x8000000000) {
-                continue;
-            }
+    const ownerBytes = await input.readFsMemory(candidate.owner, 0x20,
+                                                "loader-root owner");
 
-            let header;
-            try {
-                header = await input.readFsMemory(object, 0x40,
-                                                  "loader-root candidate 0x" + object.toString(16));
-            } catch (error) {
-                continue;
-            }
+    if (readU64(ownerBytes, 0) !== layout.rootVptr + LOADER_ROOT_DOMAIN_VTABLE_A ||
+        readU64(ownerBytes, 8) !== layout.rootVptr + LOADER_ROOT_DOMAIN_VTABLE_B ||
+        readU64(ownerBytes, 0x18) !== layout.manager) {
+        return false;
+    }
 
-            if (readU64(header, 0) !== targetVptr) {
-                continue;
-            }
+    if (!loaderRootPointer(candidate.object)) {
+        return false;
+    }
 
-            const pid = readU64(header, 0x30);
-            const refs = readU64(header, 0x38);
-            const expectedPid = Number((input.identityObjects && input.identityObjects[0] &&
-                 input.identityObjects[0].pid) || 0);
+    const inWindow = candidate.object >= layout.captureStart &&
+        candidate.object < layout.captureEnd;
 
-            if (refs !== 1) {
-                continue;
-            }
+    if (inWindow) {
+        if (!loaderRootCaptureRange(layout, candidate.object, 0x20)) {
+            return false;
+        }
 
-            if (pid !== 1 && (!expectedPid || pid !== expectedPid)) {
-                continue;
-            }
+        const objectBytes = await input.readFsMemory(candidate.object, 0x20,
+                                                     "loader-root object");
 
-            if (readU64(header, 8) !== readU64(ownHeader, 8)) {
-                continue;
-            }
-
-            const entry = table + base + off;
-            found = {entry, object, header, entryBytes: bytes.slice(off, off + 0x30)};
-            break;
+        if (readU64(objectBytes, 0) !== layout.rootVptr + LOADER_ROOT_VTABLE) {
+            return false;
         }
     }
 
-    if (!found) {
-        throw new Error("Loader root entry not found");
+    return true;
+}
+
+export async function findLoaderRoot(input) {
+    if (input._loaderRootCache) {
+        return input._loaderRootCache;
     }
 
+    const layout = input.domainLayout || {};
+    const table = Number(layout.table || 0);
+    const manager = Number(layout.manager || 0);
+    const rootVptr = Number(layout.rootVptr || 0);
+    const captureStart = Number(layout.captureStart || 0);
+    const captureEnd = Number(layout.captureEnd || 0);
+
+    if (!Number.isSafeInteger(table) || table % 8 !== 0 ||
+        !Number.isSafeInteger(manager) || !Number.isSafeInteger(rootVptr) ||
+        !Number.isSafeInteger(captureStart) || !Number.isSafeInteger(captureEnd) ||
+        captureStart < LOADER_ROOT_WINDOW_MIN || captureEnd > LOADER_ROOT_WINDOW_MAX ||
+        captureEnd - captureStart !== 0x4d8000 ||
+        manager < captureStart || manager + 0x20 > captureEnd ||
+        table < captureStart || table + LOADER_ROOT_TABLE_PAGE > captureEnd) {
+        throw new Error("missing or invalid domain layout for the Loader root");
+    }
+
+    const verifiedLayout = {table, manager, rootVptr, captureStart, captureEnd};
+    const metadataWanted = rootVptr + LOADER_ROOT_METADATA;
+
+    if (metadataWanted >= LOADER_ROOT_WINDOW_MAX) {
+        throw new Error("Loader root metadata pointer is out of range");
+    }
+
+    // Only the first table page is safe to read. The table capacity counts
+    // entries, not the mapped allocation; reading deeper can fault the FS
+    // server. Live-owner checks replace the old full-table/object scan.
+    const firstPage = await input.readFsMemory(table, LOADER_ROOT_TABLE_PAGE,
+                                               "loader-root table page");
+    const firstCandidates = loaderRootTableCandidates(firstPage, table, metadataWanted);
+    const firstAccepted = [];
+    for (const candidate of firstCandidates) {
+        if (await validateLoaderRootCandidate(input, verifiedLayout, candidate)) {
+            firstAccepted.push(candidate);
+        }
+    }
+
+    let result = {candidates: firstCandidates, accepted: firstAccepted, page: firstPage};
+    let conclusive = true;
+
+    if (firstAccepted.length !== 1) {
+        conclusive = false;
+    } else {
+        const confirmedPage = await input.readFsMemory(table, LOADER_ROOT_TABLE_PAGE,
+                                                       "loader-root table recheck");
+        const confirmedCandidates = loaderRootTableCandidates(confirmedPage, table,
+                                                              metadataWanted);
+
+        if (!sameLoaderRootCandidates(firstCandidates, confirmedCandidates)) {
+            conclusive = false;
+        } else {
+            result = {candidates: confirmedCandidates, accepted: firstAccepted,
+                page: confirmedPage};
+        }
+    }
+
+    if (!conclusive) {
+        // Fallback: scan only the verified capture window for live domain and
+        // root-family objects. Every read stays mapped by construction.
+        const domainObjects = new Set();
+        const rootObjects = new Set();
+        for (let at = captureStart; at < captureEnd; at += LOADER_ROOT_SCAN_CHUNK) {
+            const length = Math.min(LOADER_ROOT_SCAN_CHUNK, captureEnd - at);
+            const bytes = await input.readFsMemory(at, length,
+                                                   "loader-root capture scan");
+            for (let offset = 0; offset + 0x20 <= length; offset += 8) {
+                const first = readU64(bytes, offset);
+
+                if (first === rootVptr + LOADER_ROOT_DOMAIN_VTABLE_A &&
+                    readU64(bytes, offset + 8) === rootVptr + LOADER_ROOT_DOMAIN_VTABLE_B &&
+                    readU64(bytes, offset + 0x18) === manager) {
+                    domainObjects.add(at + offset);
+                } else if (first === rootVptr + LOADER_ROOT_VTABLE) {
+                    rootObjects.add(at + offset);
+                }
+            }
+        }
+
+        const page = await input.readFsMemory(table, LOADER_ROOT_TABLE_PAGE,
+                                              "loader-root table fallback");
+        const candidates = loaderRootTableCandidates(page, table, metadataWanted);
+        const accepted = [];
+        for (const candidate of candidates) {
+            if (!loaderRootPointer(candidate.owner) ||
+                !loaderRootPointer(candidate.object) ||
+                !domainObjects.has(candidate.owner)) {
+                continue;
+            }
+
+            const inWindow = candidate.object >= captureStart &&
+                candidate.object < captureEnd;
+
+            if (inWindow && !rootObjects.has(candidate.object)) {
+                continue;
+            }
+
+            accepted.push(candidate);
+        }
+        result = {candidates, accepted, page};
+    }
+
+    if (!result.candidates.length) {
+        throw new Error("no filesystem-root entries in the Loader domain table");
+    }
+
+    if (result.accepted.length !== 1) {
+        throw new Error("Loader root is not unique: " + result.accepted.length +
+            " accepted of " + result.candidates.length + " candidate(s)");
+    }
+
+    const target = result.accepted[0];
+    const entryBytes = result.page.slice(target.rowOffset,
+                                         target.rowOffset + LOADER_ROOT_ENTRY);
+    const found = {id: target.id, entry: target.entry, object: target.object,
+        owner: target.owner, metadata: target.metadata, entryBytes};
+    input._loaderRootCache = found;
     await stage("LOADER: target entry=0x" + found.entry.toString(16) +
         " object=0x" + found.object.toString(16) +
-        " metaDiff=0x" + (readU64(found.entryBytes, 0x28) -
-            readU64(ownEntryBytes, 0x28)).toString(16));
+        " owner=0x" + found.owner.toString(16));
     return found;
 }
 
@@ -2366,6 +3001,45 @@ function sdkBase() {
     }
 
     return BigInt(IPC_SEND_DISPATCHER) - 0x14ba90n;
+}
+
+function verifySdkCode(offset, expectedHex) {
+    const bytes = readCoreBytes(Number(sdkBase()) + offset, expectedHex.length / 2);
+    const actual = bytesToHex(bytes).toLowerCase();
+
+    if (actual !== expectedHex.toLowerCase()) {
+        throw new Error("SDK code differs at sdk+0x" + offset.toString(16) +
+            ": " + actual);
+    }
+
+    return true;
+}
+
+// Cleanly close Civilization VII through the game's own SDK entry once HEN is
+// verified running. nn::oe::ExitApplication sends ISelfController::Exit on the
+// game's existing appletOE session and sleeps until AM terminates the process.
+// The game's GetSelfController cache must be initialized first.
+async function requestCleanApplicationExit() {
+    const sdk = sdkBase();
+
+    if (sdk <= 0n || sdk >= (1n << 40n)) {
+        throw new Error("implausible sdk_base 0x" + sdk.toString(16));
+    }
+
+    verifySdkCode(0x3c5e80, "fd7bbea9f30b00f9fd030091c03f00f0");
+    const selfController = BigInt(read64(sdk + 0xb39da8n));
+
+    if (selfController < sdk || selfController >= sdk + 0x2000000n) {
+        throw new Error("SDK GetSelfController cache is not initialized: 0x" +
+            selfController.toString(16));
+    }
+
+    await stage("HEN: SDK clean exit ready, self=0x" +
+        selfController.toString(16));
+    await stage("HEN: calling nn::oe::ExitApplication (clean close)");
+    const result = call_rop(sdk + 0x3c5e80n);
+    throw new Error("nn::oe::ExitApplication returned unexpectedly: " +
+        String(result));
 }
 
 function getTls() {
@@ -2436,7 +3110,7 @@ async function scanSdk(input, offset, length, patternHex) {
         let bytes;
         try {
             bytes = await readSdkBytes(input, offset + base, size);
-        } catch (error) {
+        } catch{
             break;
         }
         for (let i = 0; i + pattern.length <= bytes.length && hits.length < 16; i++) {
@@ -2673,6 +3347,10 @@ async function exportSmHandle(input, notifier, targetHandle) {
     const before = u32Bytes(notifier.handle);
     const after = u32Bytes(targetHandle);
     let handle = 0;
+    let swapped = false;
+    let exported = null;
+    let failure = null;
+    let restoreFailure = null;
     try {
         handle = cloneObject(input.domainSession.handle, notifier.id);
 
@@ -2682,36 +3360,58 @@ async function exportSmHandle(input, notifier, targetHandle) {
 
         await input.compareWriteFsMemory(field, before, after,
                                          "autoloader SM handle swap");
+        swapped = true;
         const reply = ipcSimpleCmd(handle, 0);
+
+        if (!reply || reply.result !== 0) {
+            throw new Error("GetEventHandle failed result=0x" +
+                Number(reply && reply.result || 0).toString(16));
+        }
+
         await stage("EXPORT: GetEventHandle result=0x" +
             Number(reply.result || 0).toString(16) +
             " copies=" + (reply.copies || []).length +
             " moves=" + (reply.moves || []).length);
-        const copy = (reply.copies && reply.copies[0]) ||
-            (reply.moves && reply.moves[0]);
+        const copy = (reply.copies && reply.copies.length === 1 &&
+            (!reply.moves || reply.moves.length === 0)) ? reply.copies[0] : 0;
 
         if (!copy) {
-            throw new Error("GetEventHandle returned no copied handle");
+            throw new Error("GetEventHandle did not copy exactly one handle");
         }
 
+        exported = {handle: Number(copy), notifierHandle: handle,
+            field, original: notifier.handle};
         await stage("EXPORT: FS SM handle=0x" + targetHandle.toString(16) +
             " exported=0x" + Number(copy).toString(16));
-        return {handle: Number(copy), notifierHandle: handle,
-            field, original: notifier.handle};
+    } catch (error) {
+        failure = error;
     } finally {
-        try {
-            await input.compareWriteFsMemory(field, after, before,
-                                             "autoloader SM handle restore");
-            await stage("EXPORT: notifier handle field restored");
-        } catch (error) {
-            await stage("EXPORT: RESTORE FAILED: " +
-                (error && error.message ? error.message : error));
+        if (swapped) {
+            try {
+                await input.compareWriteFsMemory(field, after, before,
+                                                 "autoloader SM handle restore");
+                await stage("EXPORT: notifier handle field restored");
+            } catch (error) {
+                restoreFailure = error;
+                await stage("EXPORT: RESTORE FAILED: " +
+                    (error && error.message ? error.message : error));
+            }
         }
 
         if (handle) {
             closeHandle(handle);
         }
     }
+
+    if (failure) {
+        throw failure;
+    }
+
+    if (restoreFailure) {
+        throw restoreFailure;
+    }
+
+    return exported;
 }
 
 async function probeFsSm(input) {
@@ -2726,8 +3426,7 @@ async function probeFsSm(input) {
 
     if (!sdkFromCapture || !Number.isSafeInteger(sdkFromCapture) ||
         sdkFromCapture % 0x1000 !== 0) {
-        await stage("FS SM: no valid capture-derived SDK base");
-        return null;
+        throw new Error("no valid capture-derived SDK base");
     }
 
     const sdk = sdkFromCapture;
@@ -2757,16 +3456,25 @@ async function probeFsSm(input) {
         const guard = Number(bytes[8]) | (Number(bytes[9]) << 8) |
             (Number(bytes[10]) << 16) | (Number(bytes[11]) << 24);
         const flags = Number(bytes[12]) | (Number(bytes[13]) << 8);
+        const selfBytes = await input.readFsMemory(address - 8, 8,
+                                                   "autoloader FS SM self pointer");
+        const self = readU64(selfBytes, 0);
         await stage("FS SM: sdk=0x" + sdk.toString(16) +
             " addr=0x" + address.toString(16) +
             " handle=0x" + handle.toString(16) +
             " guard=0x" + (guard >>> 0).toString(16) +
-            " flags=0x" + flags.toString(16));
+            " flags=0x" + flags.toString(16) + " self=0x" + self.toString(16));
+
+        if (guard !== 0 || flags !== 0x101 ||
+            handle < 0x8000 || handle >= 0x2000000 || self !== address) {
+            throw new Error("FS SM session candidate is not initialized");
+        }
+
         return {sdk, address, handle, guard, flags};
     } catch (error) {
         await stage("FS SM: read failed: " +
             (error && error.message ? error.message : error));
-        return null;
+        throw error;
     }
 }
 
@@ -3215,7 +3923,7 @@ async function bridgeCommand(line, input, fsSm, notifier, extraCommands = {}) {
             for (let i = 0; i < count; i++) {
                 try {
                     values.push(BigInt("0x" + parts[i + 1]));
-                } catch (error) {
+                } catch{
                     return "ERR bad value " + parts[i + 1];
                 }
             }
@@ -3667,17 +4375,17 @@ async function bridgeCommand(line, input, fsSm, notifier, extraCommands = {}) {
 
         try {
             clearEvent(L.event.write);
-        } catch (error) {}
+        } catch{}
         try {
             await input.writeFsMemoryUnverified(L.row.address + 0x30,
                                                 u32Array(L.originalWait), "gate abort restore");
-        } catch (error) {}
+        } catch{}
         try {
             signalEvent(L.event.write); clearEvent(L.event.write);
-        } catch (error) {}
+        } catch{}
         try {
             closeRawThread(L.worker.handle);
-        } catch (error) {}
+        } catch{}
         delete globalThis.__LAUNCH;
         delete globalThis.__GATE;
         await stage("ABORT: gate restored");
@@ -3763,11 +4471,18 @@ async function bridgeCommand(line, input, fsSm, notifier, extraCommands = {}) {
     }
 
     if (verb === "saveinfo") {
+        let save = input.savedHandle;
+        let openedMount = 0;
         try {
-            const save = input.savedHandle;
-
             if (!save) {
-                return "ERR no savedHandle";
+                const mount = openMount("save");
+
+                if (!mount || !mount.handle) {
+                    return "ERR no save mount";
+                }
+
+                save = mount.handle;
+                openedMount = save;
             }
 
             const list = ipcListDirectory(save, "/", 3);
@@ -3778,15 +4493,26 @@ async function bridgeCommand(line, input, fsSm, notifier, extraCommands = {}) {
             return "OK entries=" + list.entries.length + " " + names.join(" ");
         } catch (error) {
             return "ERR " + (error && error.message ? error.message : error);
+        } finally {
+            if (openedMount) {
+                closeHandle(openedMount);
+            }
         }
     }
 
     if (verb === "donorclean") {
+        let save = input.savedHandle;
+        let openedMount = 0;
         try {
-            const save = input.savedHandle;
-
             if (!save) {
-                return "ERR no savedHandle";
+                const mount = openMount("save");
+
+                if (!mount || !mount.handle) {
+                    return "ERR no save mount";
+                }
+
+                save = mount.handle;
+                openedMount = save;
             }
 
             for (const path of ["/main.npdm", "/main"]) {
@@ -3800,6 +4526,10 @@ async function bridgeCommand(line, input, fsSm, notifier, extraCommands = {}) {
             return "OK commit=0x" + Number(commit).toString(16);
         } catch (error) {
             return "ERR " + (error && error.message ? error.message : error);
+        } finally {
+            if (openedMount) {
+                closeHandle(openedMount);
+            }
         }
     }
 
@@ -4270,13 +5000,148 @@ async function runBridge(input, fsSm, notifier, extraCommands = {}) {
     await stage("BRIDGE: closed");
 }
 
+// ----- Follow-up input from the promotion snapshot -----
+
+/**
+ * Build the autoloader's FS input from `globalThis.fsKaihen`, the snapshot
+ * published by promotion after PID writes and the User storage proof. The
+ * retained endpoint is re-armed from the candidate handle and validated
+ * before any follow-up read or write.
+ */
+export async function openFsKaihenInput() {
+    const snapshot = globalThis.fsKaihen;
+
+    if (!snapshot || !snapshot.domainSession ||
+        !Number.isInteger(snapshot.domainSession.handle) ||
+        snapshot.domainSession.handle <= 0 ||
+        !Number.isInteger(snapshot.domainSession.rootObj) ||
+        snapshot.domainSession.rootObj <= 0 ||
+        !Number.isSafeInteger(snapshot.candidateHandle) ||
+        snapshot.candidateHandle <= 0 || !snapshot.endpoint ||
+        !snapshot.domainLayout) {
+        throw new Error("promotion did not leave a retained kaiHEN session");
+    }
+
+    // Drop per-run caches left by an earlier payload evaluation in this
+    // process; handles from a failed run were closed by the caller.
+    globalThis.__AUTOLOADER_SD = 0;
+    globalThis.__AUTOLOADER_DONOR = null;
+    globalThis.__AUTOLOADER_HEN_FILES = null;
+    globalThis.__AUTOLOADER_CTX = null;
+    globalThis.__AUTOLOADER_LAUNCH_PROOF = null;
+    globalThis.__AUTOLOADER_RESULT = null;
+    globalThis.__AUTOLOADER_WORKER_HANDLES = null;
+    globalThis.__GATE = null;
+    globalThis.__LAUNCH = null;
+
+    const endpoint = await armRetainedEndpoint(snapshot);
+    return {
+        snapshot,
+        domainSession: snapshot.domainSession,
+        candidateHandle: snapshot.candidateHandle,
+        domainLayout: snapshot.domainLayout,
+        identityObjects: Array.isArray(snapshot.identityObjects) ?
+            snapshot.identityObjects : [],
+        endpoint,
+        readFsMemory: (address, length, stageName) =>
+            endpoint.read(address, length, stageName),
+        writeFsMemoryUnverified: (address, bytes, stageName) =>
+            endpoint.writeUnverified(address, bytes, stageName),
+        compareWriteFsMemory: (address, before, after, stageName) =>
+            endpoint.compareWrite(address, before, after, stageName),
+        // The promoted path keeps no plain save handle; save access goes
+        // through openMount("save") in the donor/retire paths.
+        savedHandle: 0,
+        saveCommitted: false
+    };
+}
+
+export async function closeAutoloaderHandles() {
+    const handles = new Set();
+    const add = handle => {
+        const value = Number(handle);
+
+        if (Number.isInteger(value) && value > 0) {
+            handles.add(value);
+        }
+    };
+
+    add(globalThis.__AUTOLOADER_RO_SERVICE);
+    add(globalThis.__AUTOLOADER_LDRRO_HANDLE);
+    add(globalThis.__AUTOLOADER_DONOR && globalThis.__AUTOLOADER_DONOR.handle);
+    add(globalThis.__AUTOLOADER_SD);
+    add(globalThis.__AUTOLOADER_EXPORTED_SM);
+    add(globalThis.__AUTOLOADER_FS_PROC);
+    add(globalThis.__AUTOLOADER_PM_SHELL);
+    add(globalThis.__AUTOLOADER_PM_DMNT);
+    add(globalThis.__AUTOLOADER_LDR);
+    add(globalThis.__AUTOLOADER_CTX && globalThis.__AUTOLOADER_CTX.notifier &&
+        globalThis.__AUTOLOADER_CTX.notifier.eventRead);
+    add(globalThis.__AUTOLOADER_CTX && globalThis.__AUTOLOADER_CTX.notifier &&
+        globalThis.__AUTOLOADER_CTX.notifier.eventWrite);
+
+    if (Array.isArray(globalThis.__AUTOLOADER_WORKER_HANDLES)) {
+        for (const handle of globalThis.__AUTOLOADER_WORKER_HANDLES) {
+            add(handle);
+        }
+    }
+
+    for (const handle of handles) {
+        try {
+            closeHandle(handle);
+        } catch { /* best effort on failure cleanup */ }
+    }
+
+    globalThis.__AUTOLOADER_RO_SERVICE = 0;
+    globalThis.__AUTOLOADER_LDRRO_HANDLE = 0;
+    globalThis.__AUTOLOADER_DONOR = null;
+    globalThis.__AUTOLOADER_SD = 0;
+    globalThis.__AUTOLOADER_EXPORTED_SM = 0;
+    globalThis.__AUTOLOADER_FS_PROC = 0;
+    globalThis.__AUTOLOADER_PM_SHELL = 0;
+    globalThis.__AUTOLOADER_PM_DMNT = 0;
+    globalThis.__AUTOLOADER_LDR = 0;
+    globalThis.__AUTOLOADER_WORKER_HANDLES = null;
+}
+
+export async function retireFsKaihenEndpoint(input) {
+    if (!input || !input.endpoint) {
+        return {safe: false, parked: false, reason: "no endpoint"};
+    }
+
+    return await retireEndpoint({
+        endpoint: input.endpoint,
+        candidateHandle: input.candidateHandle,
+        saveCommitted: input.saveCommitted === true,
+        log: async message => {
+            const text = String(message);
+
+            if (text.startsWith("STATE IS UNSAFE")) {
+                globalThis.__CIV_UNSAFE_STATE__ = true;
+                await emitError("AUTOLOADER: " + text);
+            } else {
+                await stage(text);
+            }
+        }
+    });
+}
+
 export async function setupFs(input) {
     try {
         await stage("AUTOLOADER: checking the SD card through promoted FS");
         const fsSm = await probeFsSm(input);
         const notifier = await probeNotifier(input);
 
+        if (!fsSm) {
+            throw new Error("FS SM session candidate unavailable");
+        }
+
+        if (!notifier) {
+            throw new Error("FS event notifier unavailable");
+        }
+
         if (fsSm && notifier) {
+            verifySdkCode(0x168c0c, "210300d4c0035fd6");
             const exported = await exportSmHandle(input, notifier, fsSm.handle);
 
             if (exported && exported.handle) {
@@ -4318,22 +5183,12 @@ export async function setupFs(input) {
                 }
             }
 
-            if (notifier.eventRead && notifier.eventWrite) {
-                try {
-                    clearEvent(notifier.eventRead);
-                    waitEventZero(notifier.eventRead);
-                    signalEvent(notifier.eventWrite);
-                    waitEventZero(notifier.eventRead);
-                    clearEvent(notifier.eventRead);
-                    waitEventZero(notifier.eventRead);
-                } catch (error) {
-                // Non-fatal: the notifier check is best-effort and the setup
-                // continues. Do not use the ERROR: prefix here -- that level
-                // ends the panel's run.
-                    await stage("EVENT: qualification failed: " +
-                    (error && error.message ? error.message : error));
-                }
+            if (!notifier.eventRead || !notifier.eventWrite) {
+                throw new Error("notifier event copies are unavailable");
             }
+
+            await qualifyEventStubs({read: notifier.eventRead,
+                write: notifier.eventWrite});
         }
 
         return {fsSm, notifier};
@@ -4346,29 +5201,39 @@ export async function setupFs(input) {
 export async function prepareKaihen(input) {
     try {
         const sd = await openSdCard(input.domainSession);
-        let keepSd = false;
+        let handedOff = false;
         try {
-            const bootstrapPath = BOOTSTRAP_PATHS.find(
-                path => ipcGetEntryType(sd, path).error === 0);
             const required = [
-                ["/hbmenu.nro", "hbmenu.nro"],
-                ["/kaihen/bin/hen/main", "kaihen/bin/hen/main"],
-                ["/kaihen/bin/game/main", "kaihen/bin/game/main"]
+                {label: "kaihen/bin/bootstrap.bin or kaihen/bootstrap.bin",
+                    candidates: BOOTSTRAP_PATHS, magic: null},
+                {label: "kaihen/bin/ro/main",
+                    candidates: ["/kaihen/bin/ro/main", "/kaihen/ro/main"],
+                    magic: SD_NSO_MAGIC},
+                {label: "kaihen/bin/hen/main",
+                    candidates: ["/kaihen/bin/hen/main"], magic: SD_NSO_MAGIC},
+                {label: "kaihen/bin/game/main",
+                    candidates: ["/kaihen/bin/game/main"], magic: SD_NSO_MAGIC}
             ];
+            const found = {};
             const missing = [];
-            if (!bootstrapPath) {
-                missing.push("kaihen/bin/bootstrap.bin or kaihen/bootstrap.bin");
-            }
-            for (const [path, label] of required) {
-                if (ipcGetEntryType(sd, path).error !== 0) {
-                    missing.push(label);
+
+            for (const entry of required) {
+                const match = findSdFile(sd, entry.candidates, entry.magic);
+
+                if (!match) {
+                    missing.push(entry.label);
+                } else {
+                    found[entry.label] = match;
                 }
             }
 
             if (missing.length) {
-                throw new Error("SD card is missing " + missing.join(", ") +
-                "; copy packages/sdcard/contents to the card root and insert it again");
+                throw new Error("SD card is missing or has invalid " +
+                    missing.join(", ") +
+                    "; copy packages/sdcard/contents to the card root and insert it again");
             }
+
+            const bootstrapPath = found["kaihen/bin/bootstrap.bin or kaihen/bootstrap.bin"].path;
 
             await stage("KAIHEN PREP: required SD files are present");
 
@@ -4377,23 +5242,23 @@ export async function prepareKaihen(input) {
                 hen: {length: fileSize(sd, "/kaihen/bin/hen/main")},
                 game: {length: fileSize(sd, "/kaihen/bin/game/main")}
             };
-            globalThis.__AUTOLOADER_SD = sd;
-            keepSd = true;
             await stage("KAIHEN PREP: cached bootstrap=" +
             globalThis.__AUTOLOADER_HEN_FILES.bootstrap.length +
             " hen=" + globalThis.__AUTOLOADER_HEN_FILES.hen.length +
             " game=" + globalThis.__AUTOLOADER_HEN_FILES.game.length);
+
+            await stage("KAIHEN PREP: SD check complete; staging the RO donor");
+            await stageDonor(input, sd);
+            await commitSaveWriteThrough(input);
+            await captureDonor(input, sd);
+            handedOff = true;
+            await stage("DONOR: captured; kaiHEN preparation ready");
         } finally {
-            if (!keepSd) {
+            if (!handedOff) {
                 closeHandle(sd);
             }
         }
-
-        await stage("KAIHEN PREP: SD check complete; staging the RO donor");
-        await stageDonor(input);
-        await captureDonor(input);
-        await stage("DONOR: captured; kaiHEN preparation ready");
-        return {sdChecked: true};
+        return {sdChecked: true, donorOnSd: true, saveCommitted: true};
     } catch (error) {
         await stage("ERROR: " + (error && error.message ? error.message : error));
         throw error;
@@ -4528,7 +5393,10 @@ export function createFsSession(input, ctx) {
         gate: () => readGateInfo(input),
         donor: () => globalThis.__AUTOLOADER_DONOR,
         retained: () => ({candidateHandle: Number(input.candidateHandle),
-            dataOffset: 0x4000, dataEntryOffset: 0x90}),
+            dataOffset: Number(input.endpoint?.dataOffset ?? 0x4000),
+            dataEntryOffset: Number(input.endpoint?.dataEntryOffset ?? 0x90)}),
+        verifySdkCode,
+        requestCleanExit: requestCleanApplicationExit,
         services: {
             get exportedSm() {
                 return globalThis.__AUTOLOADER_EXPORTED_SM;
@@ -4565,6 +5433,26 @@ export function createFsSession(input, ctx) {
             }
         },
         prepareKaihen: () => prepareKaihen(input),
+        disposeHandles: () => {
+            const closeCached = value => {
+                const handle = value && typeof value === "object" ?
+                    Number(value.handle) : Number(value);
+
+                if (Number.isInteger(handle) && handle > 0) {
+                    try {
+                        closeHandle(handle);
+                    } catch{ /* best effort on failure cleanup */ }
+                }
+            };
+
+            for (const key of ["sd", "notifierSession", "bootstrapRoot",
+                "loaderRoot", "serverCopy"]) {
+                if (cache[key] !== undefined) {
+                    closeCached(cache[key]);
+                    delete cache[key];
+                }
+            }
+        },
         // Narrow primitives for the kaiHEN boot module.  The sequence itself
         // lives in autoloader-kaihen.mjs; this module only exposes what it
         // owns (PM sessions, the gate launch and the exported SM).
@@ -4590,6 +5478,23 @@ export function createFsSession(input, ctx) {
 
             const data = parseHex(reply.data);
             return readU64(data, 0);
+        },
+        pmProgramId: async pid => {
+            const dmnt = globalThis.__AUTOLOADER_PM_DMNT;
+
+            if (!dmnt) {
+                throw new Error("no pm:dmnt session");
+            }
+
+            const reply = pmShellPacket(dmnt, 7, u64Array(pid));
+
+            if (reply.transport || reply.result) {
+                throw new Error("pmdmnt GetProgramId transport=0x" +
+                    reply.transport.toString(16) + " result=0x" +
+                    Number(reply.result).toString(16));
+            }
+
+            return readU64Big(parseHex(reply.data), 0);
         },
         pmCommand: (verb, pid) => {
             const handle = verb === "start"

@@ -87,6 +87,25 @@ function write_bytes(addr, bytes) {
     }
 }
 
+// One read64 per 8 bytes, decomposed with shifts, instead of one read8 per
+// byte: the loader's read8 is a per-call hop, and the chain's large reads
+// are multi-megabyte. The tail uses read8 so any length is exact.
+function read_bytes(addr, len) {
+    const out = new Array(len);
+    let i = 0;
+    for (; i + 8 <= len; i += 8) {
+        let word = read64(addr + BigInt(i));
+        for (let j = 0; j < 8; j++) {
+            out[i + j] = Number(word & 0xFFn);
+            word >>= 8n;
+        }
+    }
+    for (; i < len; i++) {
+        out[i] = Number(read8(addr + BigInt(i)));
+    }
+    return out;
+}
+
 /* Read a byte range from console memory as a fresh byte array. */
 function readMemoryBytes(addr, length) {
     return read_buffer(addr, length);

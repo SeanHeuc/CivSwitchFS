@@ -1,0 +1,444 @@
+// Retained-endpoint access for the autoloader after CivSwitchFS promotion.
+//
+// Core promotion leaves the candidate IStorage open and installs a two-bucket
+// read/write endpoint inside its cache array. Follow-up stages re-arm that
+// endpoint from the published `fsKaihen` snapshot and validate its canonical
+// layout before touching FS memory; nothing here depends on promotion's local
+// closure.
+
+import coreRuntime from "./runtime.mjs";
+
+const {
+    allocPage,
+    closeHandle,
+    ipcCommit,
+    ipcStorageInvalidate,
+    ipcStorageRead,
+    ipcStorageWrite,
+    openMount,
+    read8,
+    write8
+} = coreRuntime;
+
+const ARRAY_LENGTH = 0x5a0;
+const DATA_OFFSET = 0x4000;
+const DATA_ENTRY_OFFSET = 0x90;
+const RETIRE_SPAN = 0x8000;
+const MAX_STORAGE_IO = 0x4000;
+
+function readU64(bytes, offset) {
+    let value = 0n;
+    for (let i = 7; i >= 0; i--) {
+        value = (value << 8n) | BigInt(bytes[offset + i] || 0);
+    }
+    return value;
+}
+
+function readU32(bytes, offset) {
+    return (Number(bytes[offset] || 0) |
+        (Number(bytes[offset + 1] || 0) << 8) |
+        (Number(bytes[offset + 2] || 0) << 16) |
+        (Number(bytes[offset + 3] || 0) << 24)) >>> 0;
+}
+
+function u64Bytes(value) {
+    const out = new Array(8);
+    let remaining = BigInt(value);
+    for (let i = 0; i < 8; i++) {
+        out[i] = Number(remaining & 0xffn);
+        remaining >>= 8n;
+    }
+    return out;
+}
+
+function bytesEqual(left, right) {
+    if (!Array.isArray(left) || !Array.isArray(right) ||
+        left.length !== right.length) {
+        return false;
+    }
+
+    for (let i = 0; i < left.length; i++) {
+        if (left[i] !== right[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function isValidAddress(address, length = 0) {
+    return Number.isSafeInteger(address) && Number.isSafeInteger(length) &&
+        address >= 0x100000000 && length >= 0 && address + length < 0x8000000000;
+}
+
+function readBuffer(address, length) {
+    const out = new Array(length);
+    for (let i = 0; i < length; i++) {
+        out[i] = Number(read8(address + BigInt(i))) & 0xff;
+    }
+    return out;
+}
+
+function writeBuffer(address, bytes) {
+    for (let i = 0; i < bytes.length; i++) {
+        write8(address + BigInt(i), BigInt(bytes[i] & 0xff));
+    }
+}
+
+export async function armRetainedEndpoint(snapshot) {
+    const saved = snapshot?.endpoint;
+    const candidateHandle = Number(snapshot?.candidateHandle);
+    const array = Number(saved?.array);
+    const owner = Number(saved?.owner);
+
+    if (!snapshot || !Number.isInteger(candidateHandle) || candidateHandle <= 0 ||
+        !isValidAddress(array) || !isValidAddress(owner)) {
+        throw new Error("retained endpoint snapshot is missing from fsKaihen");
+    }
+
+    if (saved.arrayLength !== ARRAY_LENGTH ||
+        saved.dataOffset !== DATA_OFFSET ||
+        saved.dataEntryOffset !== DATA_ENTRY_OFFSET) {
+        throw new Error("retained endpoint snapshot layout differs from the canonical layout");
+    }
+
+    const endpoint = {
+        array,
+        owner,
+        arrayLength: ARRAY_LENGTH,
+        dataOffset: DATA_OFFSET,
+        dataEntryOffset: DATA_ENTRY_OFFSET,
+        candidateHandle,
+        pointer: 0,
+        armed: false,
+        readBuf: allocPage(0x1000),
+        writeBuf: allocPage(0x1000)
+    };
+
+    async function storageRead(offset, length, stage) {
+        if (!Number.isInteger(offset) || offset < 0 ||
+            !Number.isInteger(length) || length <= 0 || length > MAX_STORAGE_IO) {
+            throw new Error((stage || "endpoint") + " invalid storage read");
+        }
+
+        const reply = ipcStorageRead(candidateHandle, BigInt(offset), length,
+                                     endpoint.readBuf);
+
+        if (!reply) {
+            throw new Error((stage || "endpoint") + " read returned no reply");
+        }
+
+        const transport = Number(reply.transport) >>> 0;
+        const error = Number(reply.error) >>> 0;
+
+        if (transport !== 0 || error !== 0 || reply.protocolOk === false) {
+            throw new Error((stage || "endpoint") + " read failed transport=0x" +
+                transport.toString(16) + " result=0x" + error.toString(16));
+        }
+
+        return readBuffer(endpoint.readBuf, length);
+    }
+
+    async function storageWrite(offset, bytes, stage) {
+        if (!Number.isInteger(offset) || offset < 0 ||
+            !Array.isArray(bytes) || bytes.length <= 0 || bytes.length > MAX_STORAGE_IO) {
+            throw new Error((stage || "endpoint") + " invalid storage write");
+        }
+
+        writeBuffer(endpoint.writeBuf, bytes);
+        const reply = ipcStorageWrite(candidateHandle, BigInt(offset),
+                                      endpoint.writeBuf, bytes.length);
+
+        if (!reply) {
+            throw new Error((stage || "endpoint") + " write returned no reply");
+        }
+
+        const transport = Number(reply.transport) >>> 0;
+        const error = Number(reply.error) >>> 0;
+
+        if (transport !== 0 || error !== 0) {
+            throw new Error((stage || "endpoint") + " write failed transport=0x" +
+                transport.toString(16) + " result=0x" + error.toString(16));
+        }
+    }
+
+    async function setPointer(address, stage) {
+        if (!isValidAddress(address)) {
+            throw new Error("invalid retained pointer target 0x" +
+                Number(address).toString(16));
+        }
+
+        const entry = await storageRead(endpoint.dataEntryOffset, 0x30,
+                                        (stage || "setPointer") + " descriptor");
+
+        if (readU64(entry, 0) !== BigInt(endpoint.dataOffset) ||
+            readU64(entry, 8) !== BigInt(endpoint.dataOffset) ||
+            entry[0x10] !== 1 || entry[0x11] !== 1 || entry[0x12] !== 1) {
+            throw new Error("retained data descriptor changed under us");
+        }
+
+        if (address === endpoint.pointer) {
+            return;
+        }
+
+        const target = u64Bytes(address);
+        await storageWrite(endpoint.dataEntryOffset + 0x20, target,
+                           (stage || "setPointer") + " write");
+        const observed = await storageRead(endpoint.dataEntryOffset + 0x20, 8,
+                                           (stage || "setPointer") + " readback");
+
+        if (!bytesEqual(observed, target)) {
+            throw new Error("retained pointer readback differs");
+        }
+
+        endpoint.pointer = address;
+    }
+
+    async function readMemory(address, length, stage) {
+        if (!Number.isInteger(length) || length <= 0 || length > 0x600000 ||
+            !isValidAddress(address, length)) {
+            throw new Error((stage || "readFs") + " invalid read range");
+        }
+
+        const parts = [];
+        for (let at = 0; at < length; at += 0x4000) {
+            await setPointer(address + at, (stage || "readFs") + " pointer");
+            parts.push(await storageRead(endpoint.dataOffset,
+                                         Math.min(0x4000, length - at),
+                                         (stage || "readFs") + " data"));
+        }
+
+        let out = [];
+        for (const part of parts) {
+            out = out.concat(part);
+        }
+        return out;
+    }
+
+    async function writeMemory(address, bytes, stage) {
+        if (!Array.isArray(bytes) || bytes.length <= 0 || bytes.length > 0x600000 ||
+            !isValidAddress(address, bytes.length)) {
+            throw new Error((stage || "writeFs") + " invalid write range");
+        }
+
+        for (let at = 0; at < bytes.length; at += 0x4000) {
+            const part = bytes.slice(at, at + 0x4000);
+            await setPointer(address + at, (stage || "writeFs") + " pointer");
+            await storageWrite(endpoint.dataOffset, part, stage || "writeFs");
+            const observed = await storageRead(endpoint.dataOffset, part.length,
+                                               (stage || "writeFs") + " readback");
+
+            if (!bytesEqual(observed, part)) {
+                throw new Error("FS write readback differs at 0x" +
+                    Number(address + at).toString(16));
+            }
+        }
+    }
+
+    async function writeMemoryUnverified(address, bytes, stage) {
+        if (!Array.isArray(bytes) || bytes.length <= 0 || bytes.length > 0x100 ||
+            !isValidAddress(address, bytes.length)) {
+            throw new Error((stage || "writeFs") + " invalid unverified write");
+        }
+
+        await setPointer(address, (stage || "writeFs") + " pointer");
+        await storageWrite(endpoint.dataOffset, bytes, stage || "writeFs");
+    }
+
+    async function compareWriteMemory(address, expectedBefore, expectedAfter, stage) {
+        if (!Array.isArray(expectedBefore) || !Array.isArray(expectedAfter) ||
+            expectedBefore.length !== expectedAfter.length ||
+            expectedBefore.length <= 0 || expectedBefore.length > 0x100) {
+            throw new Error((stage || "compareWrite") + " needs equal bounded bytes");
+        }
+
+        const before = await readMemory(address, expectedBefore.length,
+                                        (stage || "compareWrite") + " precondition");
+
+        if (!bytesEqual(before, expectedBefore)) {
+            throw new Error((stage || "compareWrite") +
+                " precondition differs; no write issued");
+        }
+
+        await writeMemory(address, expectedAfter, stage || "compareWrite");
+        return {address, length: expectedAfter.length, verified: true};
+    }
+
+    async function park() {
+        await setPointer(endpoint.array, "parkEndpoint");
+
+        if (endpoint.pointer !== endpoint.array) {
+            throw new Error("endpoint pointer did not park");
+        }
+
+        return endpoint.pointer;
+    }
+
+    const head = await storageRead(0, 0x30, "endpoint head");
+
+    if (readU64(head, 0) !== 0n || readU64(head, 8) !== BigInt(endpoint.dataOffset)) {
+        throw new Error("control bucket is not the recognized owned array");
+    }
+
+    const entry = await storageRead(endpoint.dataEntryOffset, 0x30,
+                                    "endpoint entry");
+
+    if (readU64(entry, 0) !== BigInt(endpoint.dataOffset) ||
+        readU64(entry, 8) !== BigInt(endpoint.dataOffset) ||
+        entry[0x10] !== 1 || entry[0x11] !== 1 || entry[0x12] !== 1) {
+        throw new Error("data descriptor differs from canonical");
+    }
+
+    const pointer = readU64(entry, 0x20);
+
+    if (pointer < 0x100000000n || pointer >= 0x8000000000n) {
+        throw new Error("data descriptor pointer is not canonical");
+    }
+
+    endpoint.pointer = Number(pointer);
+    let movedPointer = false;
+
+    try {
+        await setPointer(endpoint.owner, "arm-owner");
+        movedPointer = true;
+        const ownerBytes = await storageRead(endpoint.dataOffset, 0x78,
+                                             "endpoint owner");
+
+        if (readU64(ownerBytes, 0x48) !== BigInt(endpoint.array) ||
+            readU64(ownerBytes, 0x50) !== 0x5a0n ||
+            readU32(ownerBytes, 0x58) !== 0 ||
+            readU64(ownerBytes, 0x60) !== 14n) {
+            throw new Error("retained owner layout changed");
+        }
+
+        await setPointer(endpoint.array, "arm-canonical");
+        movedPointer = false;
+    } catch (error) {
+        if (movedPointer) {
+            try {
+                await setPointer(endpoint.array, "arm-rollback");
+            } catch { /* best effort; report the original validation error */ }
+        }
+
+        throw error;
+    }
+
+    endpoint.armed = true;
+
+    endpoint.read = readMemory;
+    endpoint.writeUnverified = writeMemoryUnverified;
+    endpoint.compareWrite = compareWriteMemory;
+    endpoint.park = park;
+    endpoint.storageRead = async (offset, length) => storageRead(offset, length,
+                                                                 "retire");
+    endpoint.storageWrite = async (offset, bytes) => storageWrite(offset, bytes,
+                                                                  "retire");
+    return endpoint;
+}
+
+/**
+ * Conditional endpoint retire for a kaiHEN chain that failed before HEN
+ * startup. Success leaves the candidate entry clean and committed. Never
+ * throws: failures return `{safe: false}` and are reported through `log`.
+ */
+export async function retireEndpoint({endpoint, candidateHandle, saveCommitted,
+    log = async () => {}}) {
+    const candidate = Number(candidateHandle);
+
+    if (!endpoint || !endpoint.armed) {
+        await log("RETIRE: endpoint is not armed; nothing to park");
+        return {safe: false, parked: false, reason: "endpoint not armed"};
+    }
+
+    let parked = false;
+    try {
+        await endpoint.park();
+        parked = endpoint.pointer === endpoint.array;
+    } catch (error) {
+        await log("RETIRE: endpoint park failed: " +
+            String(error?.message || error));
+    }
+
+    if (!parked) {
+        await log("STATE IS UNSAFE - endpoint pointer not parked; clean exit will be skipped. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+        return {safe: false, parked, reason: "endpoint pointer not parked"};
+    }
+
+    if (!Number.isInteger(candidate) || candidate <= 0) {
+        return {safe: false, parked, reason: "no candidate handle"};
+    }
+
+    if (!saveCommitted) {
+        await log("STATE IS UNSAFE - RETIRE SKIPPED: no confirmed save commit before the failure. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+        return {safe: false, parked, reason: "no confirmed save commit"};
+    }
+
+    try {
+        const probe = allocPage(0x1000);
+        const baselineRead = ipcStorageRead(candidate, 0n, 16, probe);
+        const baseline = baselineRead && baselineRead.error === 0 &&
+            baselineRead.transport === 0 && baselineRead.protocolOk !== false
+            ? readBuffer(probe, 16) : null;
+
+        if (!baseline || readU64(baseline, 0) !== 0n ||
+            readU64(baseline, 8) !== 0x4000n) {
+            await log("STATE IS UNSAFE - RETIRE SKIPPED: candidate offset 0 does not show the verified array head. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            return {safe: false, parked, reason: "candidate offset 0 is not the alias head"};
+        }
+
+        const invalidated = ipcStorageInvalidate(candidate, 0, RETIRE_SPAN);
+
+        if (!(invalidated && invalidated.error === 0)) {
+            await log("STATE IS UNSAFE - RETIRE SKIPPED: cache invalidate failed. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            return {safe: false, parked, reason: "cache invalidate failed"};
+        }
+
+        const afterRead = ipcStorageRead(candidate, 0n, 16, probe);
+        const after = afterRead && afterRead.error === 0 &&
+            afterRead.transport === 0 && afterRead.protocolOk !== false
+            ? readBuffer(probe, 16) : null;
+
+        if (!after || bytesEqual(after, baseline)) {
+            await log("STATE IS UNSAFE - RETIRE SKIPPED: the candidate view did not change after the invalidate - the entry was not dropped. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            return {safe: false, parked, reason: "candidate view did not change after invalidate"};
+        }
+
+        const neutralizer = allocPage(0x1000);
+        const fill = new Array(16).fill(0x42);
+        writeBuffer(neutralizer, fill);
+        const written = ipcStorageWrite(candidate, 0n, neutralizer, 16);
+
+        if (!(written && written.transport === 0 && written.error === 0)) {
+            await log("STATE IS UNSAFE - RETIRE INCOMPLETE: the neutralising write failed. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            return {safe: false, parked, reason: "neutralising write failed"};
+        }
+
+        const saveMount = openMount("save");
+
+        if (!(saveMount && saveMount.handle)) {
+            await log("STATE IS UNSAFE - RETIRE INCOMPLETE: could not clone the save mount for the commit. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            return {safe: false, parked, reason: "save mount clone failed"};
+        }
+
+        let commitResult = null;
+        try {
+            commitResult = ipcCommit(saveMount.handle);
+        } finally {
+            try {
+                closeHandle(saveMount.handle);
+            } catch { /* already gone */ }
+        }
+
+        if (commitResult !== 0) {
+            await log("STATE IS UNSAFE - RETIRE INCOMPLETE: the save commit failed. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            return {safe: false, parked, reason: "save commit failed"};
+        }
+
+        await log("RETIRE: drop confirmed, alias neutralised + save commit");
+        return {safe: true, parked, reason: "drop confirmed"};
+    } catch (error) {
+        await log("STATE IS UNSAFE - RETIRE FAILED: " +
+            String(error?.message || error) +
+            ". Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+        return {safe: false, parked, reason: "retire threw: " + String(error?.message || error)};
+    }
+}

@@ -1,6 +1,6 @@
-// Controller Y toggles the detailed wave summaries at runtime. Start with them on for a
-// measurement run, so a forgotten toggle cannot lose the state lines.
-export const VERBOSE_LOGGING = true;
+// Controller Y toggles the detailed wave summaries at runtime. Release builds
+// keep this off; manual-payload and relay builds force verbose logging on.
+export const VERBOSE_LOGGING = false;
 
 /*
  * Stream the payload's log to `npm run relay` on the PC. The relay is UDP fire-and-forget: if
@@ -52,7 +52,7 @@ var BENCH_STOP_AFTER = "off";
  * the quota is spent once per run, so a boot whose address stage never qualifies cannot loop
  * forever. Zero disarms the extension.
  */
-var HIT_REPLAY_ATTEMPTS = 2;
+var HIT_REPLAY_ATTEMPTS = 3;
 /*
  * Re-sweeps the release search may spend when the first sweep found no candidates at all.
  *
@@ -246,10 +246,12 @@ export function createFspIdentityConfig() {
      */
     var MAX_ADDRESS_WAVES_PER_STEP = 5;
     /*
-     * Waves one field-copy step may spend. Three covers every accepted copy step seen in the
-     * low-floor runs; the budget has never needed more.
+     * Waves one field-copy step may spend. The timing gates accept about two thirds of copy
+     * waves; three attempts left a step failing on a full boot often enough to waste an
+     * otherwise good alias attempt. Six keeps the same gates and only adds retries, after
+     * the observed three-wave aborts (`margin>=300` / `no-abort`).
      */
-    var MAX_COPY_WAVES_PER_STEP = 3;
+    var MAX_COPY_WAVES_PER_STEP = 6;
     /*
      * Reservation group builds one copy step may spend before it gives up. A failed build
      * closes its cloned member session and runs before any copy wave, so retrying it costs
@@ -357,13 +359,14 @@ export function createFspIdentityConfig() {
      */
     var MONITORING_ROUNDS = 4;
     /*
-     * The aliased read window. The 53 qualified candidates of the 2026-12 logs (16 runs,
-     * November included) all fell in [0x4000, 0x7c000] and none at or above 0x80000; the
-     * per-band window score of runs 180918 and 181247 found no pointer or block capacity past
-     * 512 KiB. Reading 512 KiB instead of 2 MiB keeps the whole useful zone and cuts the
-     * per-round read from ~35-40 ms to ~10 ms (the two snapshot pages drop from 4 MiB to 1 MiB).
+     * The aliased read window. Upstream narrowed this to 512 KiB from the 2026-12 corpus, but
+     * hardware runs with the narrowed window produced repeated blind sweeps (no changed links
+     * at all), including a boot that exhausted its whole attempt budget. Restore the 2 MiB
+     * window used by the 1.6.x/1.7.0 field builds so release neighbours further out can still
+     * be seen; the snapshot scan already compares through Uint32 views, so the extra cost is
+     * mostly the four reads per sweep rather than the JS compare.
      */
-    var CACHE_READ_SIZE = 0x80000;  // 512 KiB, the observed useful window
+    var CACHE_READ_SIZE = 0x200000;  // 2 MiB widened read
     /*
      * Window score sampling. The capture is 512 KiB; scoring every 8-byte value would cost a
      * quarter of a million reads, so the score samples the first 256 KiB at 16-byte strides,

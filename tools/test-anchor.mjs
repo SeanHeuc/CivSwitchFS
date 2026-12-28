@@ -209,7 +209,7 @@ const maxExtras = Number(/STOCK_RESCUE_MAX_EXTRAS\s*=\s*(\d+)/.exec(core)?.[1]);
 const extrasStep = Number(/STOCK_RESCUE_EXTRAS_STEP\s*=\s*(\d+)/.exec(core)?.[1]);
 const baseAttempts = Number(/BASE_ATTEMPTS\s*=\s*(\d+)/.exec(core)?.[1]);
 
-assert.equal(baseAttempts, 3, "the three base attempts stay");
+assert.equal(baseAttempts, 5, "the base attempt budget stays at five");
 assert.equal(maxExtras, 5, "five extras fill the session's ten-storage table with the base four opens");
 assert.equal(extrasStep, 3, "the first rescue attempt jumps to three extras");
 
@@ -219,7 +219,7 @@ for (let attempt = 2; attempt <= baseAttempts; attempt++) {
     schedule.push(Math.min(schedule[schedule.length - 1] + extrasStep, maxExtras));
 }
 
-assert.deepEqual(schedule, [0, 3, 5], "the attempts spend 0, 3 then 5 extras");
+assert.deepEqual(schedule, [0, 3, 5, 5, 5], "the attempts spend 0, 3 then 5 extras and hold the cap");
 
 /*
  * Model the class-55 and class-51 slabs across one attempt's opens. The class-55 slab holds

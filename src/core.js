@@ -122,7 +122,7 @@ const {
  * aim 0x670), so the budget is the retry count for a boot whose heap misses or whose address
  * stage finds nothing.
  */
-const BASE_ATTEMPTS = 3;
+const BASE_ATTEMPTS = 5;
 const RETRY_PAUSE_MS = 100;
 
 /*
@@ -133,8 +133,12 @@ const RETRY_PAUSE_MS = 100;
  * reservation group below the anchor and releases it before that open so the class-55 carve
  * takes the decoy's block instead of the front. With the decoy, one rescue attempt can spend
  * up to five extras (ten content storages open at once, the session's ten-storage table) and
- * cover stock up to 9. The clean miss jumps three extras at a time, so the three base attempts
+ * cover stock up to 9. The clean miss jumps three extras at a time, so the base attempts
  * cover stock 5 to 9 in two rescue attempts instead of stopping at 6.
+ *
+ * This rescue is only valid when the first absorber did NOT carve the class-51 slab: if it
+ * carved, chunk 0 is already the right candidate placement, and keeping that absorber open
+ * shifts the candidate to a later chunk where the fixed 0x670 aim cannot land.
  */
 const STOCK_RESCUE_MAX_EXTRAS = 5;
 const STOCK_RESCUE_EXTRAS_STEP = 3;
@@ -186,12 +190,16 @@ export async function run() {
                 return previousLog.apply(this, args);
             };
             relayLog.clear = previousLog.clear;
+            relayLog.requestFrame = previousLog.requestFrame;
             globalThis.log = relayLog;
         }
     }
 
     const previousVerboseLogging = setVerboseLogging(VERBOSE_LOGGING || logRelay !== null ||
     globalThis.__CIVSWITCHFS_FORCE_VERBOSE__ === true);
+    // A run starts without a follow-up snapshot; promotion publishes it only
+    // after the PID writes and the User storage proof succeed.
+    globalThis.fsKaihen = null;
     const runControl = {
         stopRequested: false,
         stopLogPromise: Promise.resolve(),
@@ -307,6 +315,11 @@ export async function run() {
          * which is the recycling the monotonic cycle exists to avoid. */
         await cleanupRegimeDrain();
 
+        // autoloader-followup: the kaiHEN stage runs after the attempt loop
+        // and the retained-session cleanup have verified. It consumes the
+        // fsKaihen snapshot published by promotion and re-arms the endpoint.
+        await runAutoloaderFollowup(runControl);
+
         if (defaultTimingConfig.BENCH_STOP_AFTER === "alias") {
             await log(formatBenchAliasSummary(runTotals, runControl.currentAttempt));
         } else {
@@ -390,7 +403,6 @@ async function runAttemptLoop({defaultTimingConfig, runControl, runTotals, drain
             }
 
             await logSafeRestartStatus(result);
-            await emitAutoloaderFinish(result);
             return;
         }
 
@@ -462,6 +474,16 @@ async function runAttemptLoop({defaultTimingConfig, runControl, runTotals, drain
                 await log("Stock rescue: clean miss with no witness aliased; the next attempt opens " +
                     nextExtras + " extra absorber storage(s) inside the anchor window and holds a decoy group below the anchor.");
             }
+        } else if (result.aliasReadbackState === "original" && result.absorberCarved === true) {
+            /*
+             * The absorber carved chunk 0, then normal mode closed it so the candidate took
+             * that chunk. Keeping it open on a rescue retry would move the candidate array
+             * away from the 0x670 landing spot, so a clean miss on this geometry must retry
+             * the same normal placement instead of arming absorber extras.
+             */
+            if (Number(runControl.stockRescueExtras) > 0) {
+                runControl.stockRescueExtras = 0;
+            }
         }
 
         /*
@@ -495,6 +517,7 @@ async function runAttemptLoop({defaultTimingConfig, runControl, runTotals, drain
 function isStockRescueMiss(result) {
     return result.aliasReadbackState === "original" &&
         result.aliasReadbackMiss === "total" &&
+        result.absorberCarved === false &&
         !result.aliasSwapTarget;
 }
 
@@ -661,6 +684,7 @@ async function runTrackedAttempt(runControl = null) {
 
     if (attemptStatusMessage) {
         await logMilestone(attemptStatusMessage);
+
         if (attemptStatusMessage.startsWith("STATE IS UNKNOWN") ||
             attemptStatusMessage.startsWith("STATE IS UNSAFE") ||
             attemptStatusMessage.startsWith("STATE IS SAFE TO RESTART")) {
@@ -699,6 +723,15 @@ async function runTrackedAttempt(runControl = null) {
         attemptState.promotionRetained &&
         attemptState.lightCleanupVerified &&
         attemptState.holeAbsentVerified &&
+        trackingEnded);
+    // The same temporary-cleanup proof the attempt status calls "Clean up
+    // done.": either the primary light cleanup or the /hole fallback verified
+    // the scratch cleanup. Anything weaker must keep the closing line held.
+    attemptState.cleanSessionComplete = Boolean(!executionError &&
+        attemptState.permissionProven &&
+        attemptState.promotionRetained &&
+        attemptState.holeAbsentVerified &&
+        (attemptState.lightCleanupVerified || attemptState.holeCleanupVerified) &&
         trackingEnded);
 
     if (completedWithCleanSession) {
@@ -1205,6 +1238,7 @@ async function prepareCandidatePhase(ctx) {
         });
 
         ctx.absorber = absorber;
+        ctx.attemptState.absorberCarved = absorber.carved === true;
         handles.absorberHandle = absorber.handle || 0;
 
         if (absorber.handle) {
@@ -2193,9 +2227,6 @@ async function promotePidOne(ctx) {
         helpers, rootStageVerified: address.rootStageVerified,
         verifiedIdentityTargets: address.verifiedIdentityTargets,
         workerStateSafe: address.addressCopy.workerStateSafe,
-        // The autoloader runs inside the elevated window and reports a handoff
-        // verdict; promotion.mjs restores the PID fields only after it does.
-        onElevated: runAutoloaderStage,
         readCounters: () => readAllocationCounters(handles.rootSession, ctx.pktBuf),
     });
 
@@ -3469,6 +3500,7 @@ function createAttemptState() {
         storageAliasCrossRead: null,
         storagePrimeHex: null,
         absorberPrimeHex: null,
+        absorberCarved: null,
         absorberWitnesses: [],
         absorberAliasCrossRead: null,
         absorberAliasCrossReads: [],
@@ -3495,6 +3527,7 @@ function createAttemptState() {
         workerStateSafe: true,
         workersQuiesced: true,
         safeToRetry: false,
+        cleanSessionComplete: false,
         memoryCleanupVerified: false,
         nativeMemory: null,
         promotionRetained: false,
@@ -3547,22 +3580,34 @@ async function logSafeRestartStatus(result) {
 }
 
 /**
- * The autoloader's closing line, which autoloader.mjs holds back until the
- * attempt has printed its verdict, cleanup and summary. An unsafe or unknown
- * state keeps the last word, so the panel stays on its recovery instruction
- * instead of ending on "finished".
+ * Run the follow-up kaiHEN stage after a clean retained promotion. The
+ * attempt loop has already verified the User storage proof and temporary
+ * cleanup; an incomplete cleanup or unsafe verdict keeps the stage stopped.
  */
-async function emitAutoloaderFinish(result) {
-    const finish = globalThis.__AUTOLOADER_FINISH__;
-    if (typeof finish !== "function") {
-        return;
+async function runAutoloaderFollowup(runControl) {
+    const result = runControl?.lastAttemptResult;
+
+    if (!result || result.permissionProven !== true ||
+        result.cleanSessionComplete !== true ||
+        runControl.stopRequested || result.stoppedByUser ||
+        globalThis.__CIV_UNSAFE_STATE__ === true) {
+        return false;
     }
-    globalThis.__AUTOLOADER_FINISH__ = null;
-    if (globalThis.__CIV_UNSAFE_STATE__ === true || result?.safeToRetry === true) {
-        return;
+
+    if (!globalThis.fsKaihen || !globalThis.fsKaihen.domainSession) {
+        return false;
     }
-    await finish();
+
+    try {
+        return (await runAutoloaderStage()) === true;
+    } catch (error) {
+        await log("AUTOLOADER: ERROR: " +
+            String(error && error.message ? error.message : error));
+        return false;
+    }
 }
+
+/** The autoloader's closing line is emitted by autoloader.mjs after HEN is verified. */
 
 async function beginCleanupLog(attemptState) {
     if (attemptState.cleanupLogStarted) {

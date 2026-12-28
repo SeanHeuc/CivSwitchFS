@@ -26,9 +26,13 @@ const TEMPLATE_SHA256 =
     "32fa8a0d6dd0a480d8e541e63ea44c4619bc6f7be4282cfc3cb6a4f6d305dfae";
 const DECODER_SHA256 =
     "2c02d3c9f9a6db1f30c58deb50b8e50a7e1f18f10e86ee4e20da13de7c805f5a";
-const MAX_LOADER_BYTES = 500_000;
-const MAX_STAGE_BYTES = 256_000;
+const MAX_LOADER_BYTES = 1_000_000;
+const MAX_STAGE_BYTES = 500_000;
 const BOOTSTRAP_ANCHOR = "            let setupFails = 0;";
+// Where the identity vars are spliced in. They must sit above persist/core.js's
+// first read of __CIV_DEBUG_UI__; that file is minified in place, so the source
+// order is the runtime order.
+const IDENTITY_ANCHOR = "    // --debug-ui build flag.";
 // Where the panel bundle is spliced in. Must sit ABOVE the first call to
 // installLog()/mountAutoloaderUI() in persist/core.js, or those calls run
 // before their definitions exist and the console shows a black screen.
@@ -125,6 +129,7 @@ export async function buildPersistentImage(options = {}) {
         });
         decoder = minified.code;
     }
+
     // The standalone is the first thing stage two runs, so it carries the
     // banner: version from packages/userland/version.json (one source for both
     // stages), stamp from the firmware build so both stages agree.
@@ -142,7 +147,7 @@ export async function buildPersistentImage(options = {}) {
             minifyIdentifiers: minifyPayload,
             relayHost: relayHost,
             relayPort: relayPort,
-            forceVerbose: relayHost !== "",
+            forceVerbose: relayHost !== "" || options.manualPayload === true,
             // Recorded in the payload's first log line, so a transcript says
             // which build it came from.
             profile: options.manualPayload === true
@@ -164,8 +169,9 @@ export async function buildPersistentImage(options = {}) {
         });
         payload = minified.code;
     }
+
     const visualCore = injectPersistedVisuals(core, panelPrelude,
-                                              identity + decoder);
+                                              identity, decoder);
     // The panel is what stage two draws. Two separate ways this has failed:
     // the prelude missing entirely, and the prelude landing *below* the calls
     // that use it (the file is minified in place, so the order is the anchor's
@@ -486,10 +492,25 @@ async function buildPanelPrelude() {
     return result.outputFiles[0].text + "\n" + names.join("\n") + "\n";
 }
 
-function injectPersistedVisuals(core, panelPrelude, decoder) {
-    if (core.split(PANEL_ANCHOR).length !== 2) {
-        throw new Error("Bootstrap CivSwitch non reconnu: visual anchor ambiguous");
+function spliceOnce(source, anchor, replacement, label) {
+    const parts = source.split(anchor);
+
+    if (parts.length !== 2) {
+        throw new Error("Bootstrap CivSwitch non reconnu: " + label +
+            " anchor ambiguous");
     }
+
+    // Concatenation, not String.replace: the injected text is code and can
+    // contain `$&`, `$'` or `$$`, which replace() would substitute.
+    return parts[0] + replacement + parts[1];
+}
+
+function injectPersistedVisuals(core, panelPrelude, identity, decoder) {
+    // The identity must be assigned before persist/core.js reads the debug-ui
+    // flag, not merely declared later in the same function scope: `var` hoists
+    // the name but leaves its value undefined there, so the flag did nothing.
+    const withIdentity = spliceOnce(core, IDENTITY_ANCHOR,
+                                    identity + IDENTITY_ANCHOR, "identity");
 
     // The same inflate/str the save stage is built with. The loader needs it
     // to expand a compressed payload: deflateRaw takes the 358 KiB payload to
@@ -501,9 +522,9 @@ function injectPersistedVisuals(core, panelPrelude, decoder) {
     // console. That is the second UI that kept appearing: two surfaces, two
     // styles, one product. The panel and its pipeline are now the only draw
     // path, and persist/core.js throws rather than falling back to anything.
-    return core.replace(PANEL_ANCHOR,
-                        decoder + "\n" + panelPrelude + "\n" + PANEL_ANCHOR
-    );
+    return spliceOnce(withIdentity, PANEL_ANCHOR,
+                      decoder + "\n" + panelPrelude + "\n" + PANEL_ANCHOR,
+                      "visual");
 }
 
 /*

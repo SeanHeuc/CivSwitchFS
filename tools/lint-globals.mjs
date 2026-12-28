@@ -32,8 +32,10 @@ const CLOSING_INDENT = " ".repeat(4);
  * so the payload cannot prove them at build time. `examples/probe-bulk-read.js`
  * is the runtime check: it logs `typeof` for each one and skips what is missing.
  */
-const NATIVE_GLOBALS = ["Network", "Sound", "addrof", "addrof_compressed", "addrof_unstable",
-    "cage_base", "free", "gc", "get_backing_store", "main_base", "malloc", "read_buffer", "sdk_base"];
+const NATIVE_GLOBALS = ["AF_INET", "Network", "SOCK_DGRAM", "Sound", "addrof", "addrof_compressed",
+    "addrof_unstable", "bind", "cage_base", "close", "connect", "free", "gc",
+    "get_backing_store", "main_base", "malloc", "read_buffer", "recv", "sdk_base",
+    "send", "socket"];
 
 function main() {
     const source = fs.readFileSync(CONFIG_PATH, "utf8");

@@ -16,7 +16,7 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 export const SRC_DIR = path.join(ROOT, "src");
 export const CORE_DIR = path.join(SRC_DIR, "core");
 export const DEFAULT_ENTRY = path.join(SRC_DIR, "core.js");
-export const MAX_PAYLOAD_BYTES = 500_000;
+export const MAX_PAYLOAD_BYTES = 1_000_000;
 
 // Loader globals that are always available to an injected payload.
 export const CORE_GLOBALS = [
@@ -110,8 +110,8 @@ export async function buildPayload({
 
     if (bytes > MAX_PAYLOAD_BYTES) {
         throw new Error(debug
-            ? "unminified debug payload exceeds the 500 KB loader limit"
-            : "bundled payload exceeds the 500 KB loader limit");
+            ? "unminified debug payload exceeds the 1000 KB loader limit"
+            : "bundled payload exceeds the 1000 KB loader limit");
     }
 
     const modules = Object.keys(result.metafile.inputs)

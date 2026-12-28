@@ -26,7 +26,14 @@ globalThis.__CIVSWITCH_CORE_API__ = {
     ipcStorageGetSize: () => ({error: 0, size: 0}),
     ipcStorageRead: () => ({error: 0}),
     openContentStorage: () => 0,
-    readAllocationCounters: () => null
+    readAllocationCounters: () => null,
+    cmifReply: () => ({result: 0x202, data: 0}),
+    prepPacket: () => {},
+    read32: () => 0n,
+    sendIPC: () => 0,
+    write32: () => {},
+    writeStr: () => {},
+    writeXDesc: () => {}
 };
 
 const {cleanupScratchAndHandles} = await import("../src/core/steps/cleanup.mjs");

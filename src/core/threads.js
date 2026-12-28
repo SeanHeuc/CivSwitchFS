@@ -373,6 +373,10 @@ function buildRawFrame(calls) {
     var size = _frameAlignPage(stack + count * FRAME_STEP + 0x4000);
     var frame = allocPage(size);
 
+    if (!frame) {
+        throw new Error("buildRawFrame: allocPage(" + size + ") failed");
+    }
+
     call_rop(GADGET_MEMSET, frame, 0n, BigInt(size));
 
     var put = function(off, v) {

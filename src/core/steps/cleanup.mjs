@@ -11,12 +11,19 @@ const {
     hex32,
     ipcCommitChecked,
     ipcDeleteDirectoryRecursivelyChecked,
+    ipcDeleteFileChecked,
     ipcStorageInvalidate,
     ipcStorageGetSize,
     ipcStorageRead,
     openContentStorage,
     readAllocationCounters
 } = coreRuntime;
+
+// Older kaiHEN builds wrote their donor pair at the root of the game's save:
+// /main (the RO image) and /main.npdm (the captured policy). The donor now
+// lives on the SD card (see autoloader-fs.mjs), so wipe any save leftover from
+// an earlier build here; absent files are skipped silently.
+const DONOR_LEFTOVER_FILES = ["/main", "/main.npdm"];
 
 // ----- Endpoint retirement and cleanup (S21 and S22) -----
 
@@ -241,6 +248,7 @@ export async function cleanupScratchAndHandles({
     let cleanupRemoveResult = null;
     let cleanupCommitTransport = null;
     let cleanupCommitResult = null;
+    let cleanupDonorWiped = 0;
     let cleanupHandlesClosed = 0;
     let cleanupExpectedHandles = 0;
     const cleanupCloseFailures = [];
@@ -299,6 +307,34 @@ export async function cleanupScratchAndHandles({
         addCloseTarget(rootSession, "fsp-session");
         cleanupExpectedHandles = closeTargets.length;
         cleanupAttempted = true;
+
+        // Old donor leftovers ride the same commit: absent files are skipped
+        // silently, and a present file that fails to delete is a real cleanup
+        // failure. Current donor files live on the SD card.
+        for (let donorIndex = 0; donorIndex < DONOR_LEFTOVER_FILES.length; donorIndex++) {
+            const donorFile = DONOR_LEFTOVER_FILES[donorIndex];
+
+            try {
+                const donorEntry = readEntryTypeChecked(savedHandle, donorFile);
+
+                if (donorEntry.transport !== 0 || donorEntry.result !== 0) {
+                    continue;
+                }
+
+                const donorDelete = ipcDeleteFileChecked(savedHandle, donorFile);
+
+                if (donorDelete.transport === 0 && donorDelete.result === 0) {
+                    cleanupDonorWiped++;
+                    continue;
+                }
+
+                cleanupErrors.push("donor-" + donorFile + "-delete=" +
+                    (donorDelete.transport !== 0
+                        ? hex32(donorDelete.transport) : hex32(donorDelete.result)));
+            } catch (donorError) {
+                cleanupErrors.push("donor-" + donorFile + "=" + String(donorError));
+            }
+        }
 
         if (isVerboseLogging()) {
             await verboseLog("CLEANUP: delete start path=" + SCRATCH_DIR +
@@ -412,6 +448,7 @@ export async function cleanupScratchAndHandles({
         deleteResult: cleanupRemoveResult,
         commitTransport: cleanupCommitTransport,
         commitResult: cleanupCommitResult,
+        donorFilesWiped: cleanupDonorWiped,
         handlesClosed: cleanupHandlesClosed,
         expectedHandles: cleanupExpectedHandles,
         closeErrors: cleanupCloseFailures,
