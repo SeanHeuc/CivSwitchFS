@@ -11,10 +11,15 @@ import {
     waitForSettledSession
 } from "./autoloader-settle.mjs";
 import {
+    buildRoDonorPackage,
+    validateRoPolicy,
+    ensureRoDonorCache,
+    DONOR_PACKAGE_FSPATH
+} from "./autoloader-donor.mjs";
+import {
     CIV7_SDK_FROM_ROOT_VPTR,
     CIV7_SM_SERVICE_OFFSET,
     OPEN_SD_CARD_FILESYSTEM,
-    RO_POLICY_HEX,
     RO_TITLE
 } from "./autoloader-ro-data.mjs";
 
@@ -22,10 +27,11 @@ const DEV_MODE = () => globalThis.__AUTOLOADER_DEV__ === true;
 // kaiHEN releases differ: our fork puts the bootstrap at kaihen/bin/bootstrap.bin,
 // the upstream layout at kaihen/bootstrap.bin. Try the bin/ path first.
 const BOOTSTRAP_PATHS = ["/kaihen/bin/bootstrap.bin", "/kaihen/bootstrap.bin"];
+const RO_MAIN_PATHS = ["/kaihen/bin/ro/main", "/kaihen/ro/main"];
 const PROD_PREFIXES = [
-    "BUILD:", "KAIHEN PREP:", "DONOR: captured", "DONOR: /main source",
+    "BUILD:", "KAIHEN PREP:", "DONOR:",
     "EVENT: qualified", "HANDOFF:", "RETIRE:",
-    "LOOP: mount", "LOOP: exchange", "LOOP: swapped", "LOOP: reply",
+    "LOOP: exchange", "LOOP: swapped", "LOOP: reply",
     "SMGET:", "ROCMD:", "FSREAD:", "FSPATCH:", "FSRESTORE:",
     "HEN:", "ERROR:"
 ];
@@ -86,6 +92,7 @@ const {
     sendIPC,
     write32,
     write64,
+    write8,
     writeDirtyData,
     writeStr,
     writeXDesc
@@ -367,7 +374,8 @@ function readFileAll(fs, path) {
 
 const SD_NSO_MAGIC = [0x4e, 0x53, 0x4f, 0x30];
 
-function readFileHead(fs, path, length) {
+// Open a candidate once: return its size and up to `length` leading bytes.
+function readSdHeadInfo(fs, path, length) {
     const file = ipcOpenFile(fs, path, 1);
 
     if (!file) {
@@ -387,7 +395,7 @@ function readFileHead(fs, path, length) {
             return null;
         }
 
-        return readFileBytes(file, 0, Math.min(size, length));
+        return {size, bytes: readFileBytes(file, 0, Math.min(size, length))};
     } catch {
         return null;
     } finally {
@@ -409,23 +417,34 @@ function matchesSdMagic(head, magic) {
     return true;
 }
 
-function findSdFile(fs, candidates, magic) {
+// Read the full image once (also serves as the header check) for small images.
+function readSdFullCandidate(fs, candidates, magic, minBytes) {
     for (const path of candidates) {
-        const head = readFileHead(fs, path, magic ? magic.length : 4);
+        try {
+            const full = readFileAll(fs, path);
 
-        if (!head) {
-            continue;
-        }
+            const headOk = magic
+                ? matchesSdMagic(full.bytes, magic)
+                : full.bytes.some(byte => byte !== 0);
 
-        if (magic) {
-            if (!matchesSdMagic(head, magic)) {
-                continue;
+            if (full.size >= minBytes && full.bytes.length === full.size &&
+                headOk) {
+                return {path, size: full.size, bytes: full.bytes};
             }
-        } else if (!head.some(byte => byte !== 0)) {
-            continue;
-        }
+        } catch { /* try the next candidate path */ }
+    }
 
-        return {path, head};
+    return null;
+}
+
+function readSdHeaderCandidate(fs, candidates, magic, minBytes) {
+    for (const path of candidates) {
+        const info = readSdHeadInfo(fs, path, 4);
+
+        if (info && info.size >= minBytes &&
+            matchesSdMagic(info.bytes, magic)) {
+            return {path, size: info.size, bytes: info.bytes};
+        }
     }
 
     return null;
@@ -442,80 +461,6 @@ function sameBytes(left, right) {
         }
     }
     return true;
-}
-
-function writeFileAll(fs, path, bytes, options = {}) {
-    if (ipcGetEntryType(fs, path).error === 0) {
-        const existing = readFileAll(fs, path);
-
-        if (options.reuse === true && sameBytes(existing.bytes, bytes)) {
-            return;
-        }
-
-        if (existing.size !== bytes.length && options.replace !== true) {
-            throw new Error("existing " + path + " size " + existing.size +
-                " differs from " + bytes.length);
-        }
-
-        const removed = ipcDeleteFile(fs, path);
-
-        if (removed !== 0) {
-            throw new Error("DeleteFile " + path + " failed: 0x" +
-            removed.toString(16));
-        }
-
-        const commit = ipcCommit(fs);
-
-        if (commit !== 0) {
-            throw new Error("Commit after delete failed: 0x" +
-            commit.toString(16));
-        }
-    }
-
-    const created = ipcCreateFile(fs, path, bytes.length);
-
-    if (created !== 0) {
-        throw new Error("CreateFile " + path + " failed: 0x" +
-        created.toString(16));
-    }
-
-    const file = ipcOpenFile(fs, path, 3);
-
-    if (!file) {
-        throw new Error("OpenFile(write) " + path + " failed");
-    }
-
-    try {
-        for (let off = 0; off < bytes.length; off += 0x10000) {
-            const part = bytes.slice(off, off + 0x10000);
-            const result = ipcFileWrite(file, off, part);
-
-            if (result !== 0) {
-                throw new Error("Write " + path + " @" + off +
-                " failed: 0x" + result.toString(16));
-            }
-        }
-    } finally {
-        closeHandle(file);
-    }
-    const commit = ipcCommit(fs);
-
-    if (commit !== 0) {
-        throw new Error("Commit " + path + " failed: 0x" +
-        commit.toString(16));
-    }
-
-    const back = readFileAll(fs, path);
-
-    if (back.size !== bytes.length) {
-        throw new Error("readback size mismatch");
-    }
-
-    for (let i = 0; i < bytes.length; i++) {
-        if (back.bytes[i] !== bytes[i]) {
-            throw new Error("readback differs at " + i);
-        }
-    }
 }
 
 function pmShellPacket(handle, cmd, inputBytes) {
@@ -1394,7 +1339,7 @@ async function memoryInfo(address) {
 }
 
 async function sendIpcSync(handle, packet, timeoutMs = 5000) {
-    const scheduling = borrowThreadScheduling();
+    const scheduling = nativeScheduling();
 
     if (!scheduling) {
         throw new Error("no thread scheduling");
@@ -1412,13 +1357,13 @@ async function sendIpcSync(handle, packet, timeoutMs = 5000) {
     const deadline = Date.now() + timeoutMs;
     let exit = 0xea01;
     while (Date.now() < deadline) {
-        exit = Number(waitRawThread(worker.handle, 1n)) >>> 0;
+        const remainingMs = Math.max(1, deadline - Date.now());
+        const sliceNs = BigInt(Math.min(50, remainingMs)) * 1000000n;
+        exit = Number(waitRawThread(worker.handle, sliceNs)) >>> 0;
 
         if (exit === 0) {
             break;
         }
-
-        await waitMs(10);
     }
     const transport = Number(read64(frame.frame + 0x800n)) >>> 0;
     closeRawThread(worker.handle);
@@ -1436,13 +1381,13 @@ async function runRoCommandSync(input, cmd, values, timeoutMs = 5000) {
     const deadline = Date.now() + timeoutMs;
     let exit = 0xea01;
     while (Date.now() < deadline) {
-        exit = Number(waitRawThread(worker, 1n)) >>> 0;
+        const remainingMs = Math.max(1, deadline - Date.now());
+        const sliceNs = BigInt(Math.min(50, remainingMs)) * 1000000n;
+        exit = Number(waitRawThread(worker, sliceNs)) >>> 0;
 
         if (exit === 0) {
             break;
         }
-
-        await waitMs(10);
     }
     const state = globalThis.__RO_WORKER;
 
@@ -1515,22 +1460,20 @@ function startRoCommand(input, cmd, values) {
     return worker.handle;
 }
 
-async function captureDonor(input, sdHandle = null) {
+async function captureDonor(input, donorHandle = null, kind = "exefs") {
     if (globalThis.__AUTOLOADER_DONOR) {
         return globalThis.__AUTOLOADER_DONOR;
     }
 
-    // The donor root lives on the SD card, not in the game's save. Convert
-    // our own plain SD clone to a domain and keep that domain handle open so
-    // the donor entry stays alive; the bootstrap/loaders read /main and
-    // /main.npdm from this domain.
-    const donorSession = sdHandle || await openSdCard(input.domainSession);
+    // Convert our own plain filesystem clone to a domain and keep that domain
+    // handle open so the donor entry stays alive; Loader reads /main and
+    // /main.npdm from this domain's root. Never fall back to bare SD root.
+    const donorSession = donorHandle || openRoDonorPackage(input);
 
     if (!donorSession) {
-        throw new Error("could not open the SD card for donor capture");
+        throw new Error("could not open filesystem for donor capture");
     }
 
-    const ownsHandle = !sdHandle;
     let donor;
 
     try {
@@ -1547,12 +1490,9 @@ async function captureDonor(input, sdHandle = null) {
         const vptr = readU64(await input.readFsMemory(object, 8, "donor vptr"), 0);
         donor = {root, entry, domain: readU64(bytes, 0x18),
             object, metadata: readU64(bytes, 0x28), vptr,
-            entryTail: bytes.slice(0x18), handle: donorSession, kind: "sd"};
+            entryTail: bytes.slice(0x18), handle: donorSession, kind};
     } catch (error) {
-        if (ownsHandle) {
-            closeHandle(donorSession);
-        }
-
+        closeHandle(donorSession);
         throw error;
     }
 
@@ -1568,7 +1508,7 @@ async function captureDonor(input, sdHandle = null) {
 }
 
 async function commitSaveWriteThrough(input) {
-    // Even with the donor files on the SD card, the chain's memory writes
+    // Even with the donor package cached on SD, the chain's memory writes
     // leave write-through entries in the save cache. One bare save commit
     // flushes them before HEN starts and is the precondition for a safe
     // retirement if a later stage fails.
@@ -2201,7 +2141,7 @@ async function launchLoop(input, wantedMount = 2) {
         write32(packet + 0x20n, 0x10n);
         write64(packet + 0x28n, RO_TITLE);
         write8(packet + 0x30n, 3n);
-        const scheduling = borrowThreadScheduling();
+        const scheduling = nativeScheduling();
 
         if (!scheduling) {
             throw new Error("no thread scheduling available");
@@ -2280,21 +2220,25 @@ async function launchLoop(input, wantedMount = 2) {
 
             mounts++;
             proof.mounts = mounts;
-            await stage("LOOP: mount " + mounts + " before=" +
-                before.map(r => "0x" + r.object.toString(16) +
-                    "@0x" + r.entry.toString(16) + "/m0x" +
-                    r.metadata.toString(16)).join(","));
-            await stage("LOOP: mount " + mounts + " after=" +
-                after.map(r => "0x" + r.object.toString(16) +
-                    "@0x" + r.entry.toString(16) + "/m0x" +
-                    r.metadata.toString(16)).join(",") + " added=" +
-                added.length + " " + added.map(r =>
-                "0x" + r.object.toString(16) + "@0x" +
-                    r.entry.toString(16)).join(",") +
-                " donor=0x" + donor.object.toString(16) +
-                " target=0x" + gate.targetObject.toString(16) +
-                (savedMountRow ? " saved=0x" + savedMountRow.object.toString(16) +
-                    "@0x" + savedMountRow.entry.toString(16) : ""));
+
+            if (DEV_MODE() || globalThis.__AUTOLOADER_DEBUG__ === true) {
+                await stage("LOOP: mount " + mounts + " before=" +
+                    before.map(r => "0x" + r.object.toString(16) +
+                        "@0x" + r.entry.toString(16) + "/m0x" +
+                        r.metadata.toString(16)).join(","));
+                await stage("LOOP: mount " + mounts + " after=" +
+                    after.map(r => "0x" + r.object.toString(16) +
+                        "@0x" + r.entry.toString(16) + "/m0x" +
+                        r.metadata.toString(16)).join(",") + " added=" +
+                    added.length + " " + added.map(r =>
+                    "0x" + r.object.toString(16) + "@0x" +
+                        r.entry.toString(16)).join(",") +
+                    " donor=0x" + donor.object.toString(16) +
+                    " target=0x" + gate.targetObject.toString(16) +
+                    (savedMountRow ? " saved=0x" +
+                        savedMountRow.object.toString(16) + "@0x" +
+                        savedMountRow.entry.toString(16) : ""));
+            }
 
             if (added.length) {
                 savedMountRow = added[0];
@@ -2422,7 +2366,6 @@ async function launchLoop(input, wantedMount = 2) {
         } finally {
             delete globalThis.__GATE;
             delete globalThis.__LAUNCH;
-            await waitMs(20);
         }
     }
 
@@ -2521,7 +2464,7 @@ async function launchStart(input) {
     write64(packet + 0x28n, RO_TITLE);
     write8(packet + 0x30n, 3n);
     const donor = await captureDonor(input);
-    const scheduling = borrowThreadScheduling();
+    const scheduling = nativeScheduling();
 
     if (!scheduling) {
         throw new Error("no thread scheduling available");
@@ -2630,63 +2573,347 @@ async function launchFinish(input) {
         " magic=" + magic;
 }
 
-async function stageDonor(input, sdHandle = null) {
-    const sd = sdHandle || await openSdCard(input.domainSession);
-    const ownsSd = !sdHandle;
+function writeRoDonorFileNew(sd, path, bytes) {
+    const created = ipcCreateFile(sd, path, bytes.length);
+
+    if (created !== 0) {
+        throw new Error("CreateFile " + path + " failed: 0x" +
+        created.toString(16));
+    }
+
+    const file = ipcOpenFile(sd, path, 3);
+
+    if (!file) {
+        throw new Error("OpenFile(write) " + path + " failed");
+    }
+
     try {
-        const policy = parseHex(RO_POLICY_HEX);
-        let payload = null;
-        let payloadSource = "";
-        for (const path of ["/kaihen/bin/ro/main", "/kaihen/ro/main"]) {
-            try {
-                const full = readFileAll(sd, path);
+        for (let off = 0; off < bytes.length; off += 0x10000) {
+            const part = bytes.slice(off, off + 0x10000);
+            const result = ipcFileWrite(file, off, part);
 
-                if (full.bytes.length > 0x1000) {
-                    payload = full.bytes;
-                    payloadSource = "sdcard " + path;
-                    break;
-                }
-            } catch { /* try the next path */ }
-        }
-
-        if (!payload) {
-            throw new Error("SD card is missing kaihen/bin/ro/main; copy packages/sdcard/contents to the card root");
-        }
-
-        await stage("DONOR: /main source=" + payloadSource +
-            " size=" + payload.length);
-        await stage("DONOR: policy=" + policy.length + " payload=" + payload.length);
-        // Donor root preflight: reject other code-module names at the SD root
-        // that the Loader could read from the donor domain.
-        const reserved = ["rtld", "sdk"];
-        for (let index = 0; index < 10; index++) {
-            reserved.push("subsdk" + index);
-        }
-        for (const name of reserved) {
-            if (ipcGetEntryType(sd, "/" + name).error === 0) {
-                throw new Error("donor root unexpectedly contains /" + name);
+            if (result !== 0) {
+                throw new Error("Write " + path + " @" + off +
+                " failed: 0x" + result.toString(16));
             }
         }
-        // The donor pair lives at the SD root; the save partition stays
-        // untouched (cleanup wipes legacy save-root leftovers).
-        writeFileAll(sd, "/main.npdm", policy, {replace: true, reuse: true});
-        await stage("DONOR: verified /main.npdm");
-        writeFileAll(sd, "/main", payload, {replace: true, reuse: true});
-        await stage("DONOR: verified /main");
-        const committed = Number(ipcCommit(sd)) >>> 0;
-
-        if (committed !== 0) {
-            throw new Error("donor SD commit failed: 0x" +
-                committed.toString(16));
-        }
-
-        return "OK policy=" + policy.length + " payload=" + payload.length +
-            " medium=sd";
     } finally {
-        if (ownsSd) {
-            closeHandle(sd);
-        }
+        closeHandle(file);
     }
+}
+
+// Open an ExeFS PFS0 package via fsp-srv command 10 (OpenFileSystemWithId) and
+// return a plain IFileSystem handle. Layout matches libnx serviceDispatchIn on
+// a domain session (mirrors kaihen common/package.hpp NativePackage::open):
+// one 8-byte X descriptor at +0x08, CmifDomainInHeader at +0x10, SFCI at +0x20,
+// and the 16-byte inline {u8 attr, u32 fsType, u64 id} at +0x30.
+export function openRoDonorPackage(input, fspath = DONOR_PACKAGE_FSPATH) {
+    const packet = allocPage(0x2000);
+    const pathBuf = allocPage(0x400);
+    writeStr(pathBuf, fspath);
+    prepPacket(packet, (4 | (1 << 16)) >>> 0, 16, []);
+    writeXDesc(packet, 8, pathBuf, 0x301);
+    write32(packet + 0x10n, 1n | (32n << 16n));
+    write32(packet + 0x14n, BigInt(input.domainSession.rootObj));
+    write32(packet + 0x20n, 0x49434653n);
+    write32(packet + 0x28n, 10n);
+    write8(packet + 0x30n, 0n);
+    write32(packet + 0x34n, 7n);
+    write64(packet + 0x38n, 0n);
+
+    const transport = Number(sendIPC(input.domainSession.handle, packet)) >>> 0;
+    const rspMagic = Number(read32(packet + 0x20n)) >>> 0;
+
+    if (transport !== 0 || rspMagic !== 0x4f434653) {
+        throw new Error("RO donor package OpenFileSystemWithId transport failed: transport=0x" +
+            transport.toString(16) + " magic=0x" + rspMagic.toString(16));
+    }
+
+    const result = Number(read32(packet + 0x28n)) >>> 0;
+    const objCount = Number(read32(packet + 0x10n)) >>> 0;
+
+    if (result !== 0 || objCount !== 1) {
+        throw new Error("RO donor package OpenFileSystemWithId failed: result=0x" +
+            result.toString(16) + " objects=" + objCount);
+    }
+
+    const objects = readDomainObjects(packet, objCount, 0);
+
+    if (!objects.length || !objects[0]) {
+        throw new Error("RO donor package open returned no object id");
+    }
+
+    const handle = cloneObject(input.domainSession.handle, objects[0]);
+
+    if (!handle) {
+        throw new Error("RO donor package cloneObject failed");
+    }
+
+    return handle;
+}
+
+// Switch 2 native WithContext (HIPC type 6) IPC for fsp-ldr CodeFS and CodeFS
+// files. Layout and bare svc #0x22 transport mirror the Switch 2 kaiHEN port
+// (wire-context.mjs / wire.mjs / codefs.mjs), which was decoded from Nintendo's
+// own recorded traffic and verified on hardware. Plain type-4 sends to fsp-ldr
+// fail with 0x25a0b (SessionClosed); S2 svc #0x22 takes (buffer, size, handle).
+
+const BARE_SVC_SEND_OFFSET = 0x168c54;
+const BARE_SVC_SEND_BYTES = "410400d4c0035fd6";
+const CTX_DEFAULT_TOKEN = 0x00200001;
+
+function u64BytesArray(value) {
+    const out = [];
+    let v = BigInt(value);
+    for (let i = 0; i < 8; i++) {
+        out.push(Number(v & 0xffn));
+        v >>= 8n;
+    }
+    return out;
+}
+
+function writeInlineWords(packet, offset, bytes) {
+    for (let i = 0; i < bytes.length; i += 4) {
+        const word = (bytes[i] || 0) | ((bytes[i + 1] || 0) << 8) |
+            ((bytes[i + 2] || 0) << 16) | ((bytes[i + 3] || 0) << 24);
+        write32(packet + BigInt(offset + i), BigInt(word >>> 0));
+    }
+}
+
+function buildRoContextPacket(packet, spec) {
+    const xList = spec.x || [];
+    const bList = spec.b || [];
+    const input = spec.input || [];
+    const w0 = (6 | (xList.length << 16) | (bList.length << 24)) >>> 0;
+    const w1 = spec.rawWords || (16 + Math.ceil(input.length / 4));
+    prepPacket(packet, w0, w1, []);
+
+    let at = 8;
+    for (const d of xList) {
+        writeXDesc(packet, at, d.addr, d.size);
+        at += 8;
+    }
+    for (const d of bList) {
+        const address = BigInt(d.addr);
+        const flags = BigInt(d.attr || 0) |
+            (((address >> 32n) & 0xfn) << 28n) |
+            (((address >> 36n) & 7n) << 2n);
+        write32(packet + BigInt(at), BigInt(d.size));
+        write32(packet + BigInt(at + 4), address & 0xffffffffn);
+        write32(packet + BigInt(at + 8), flags & 0xffffffffn);
+        at += 12;
+    }
+
+    const ctxAt = (at + 15) & ~15;
+    write32(packet + BigInt(ctxAt), BigInt(spec.token || CTX_DEFAULT_TOKEN));
+    write32(packet + BigInt(ctxAt + 4), BigInt(spec.object));
+    const sfci = ctxAt + 0x10;
+    write32(packet + BigInt(sfci), 0x49434653n);
+    write32(packet + BigInt(sfci + 4), 1n);
+    write32(packet + BigInt(sfci + 8), BigInt(spec.cmd));
+
+    if (input.length) {
+        writeInlineWords(packet, sfci + 0x10, input);
+    }
+}
+
+function hexWords(words) {
+    return words.map(w => "0x" + (Number(w) >>> 0).toString(16)).join(",");
+}
+
+function sendRoContext(domainHandle, packet, spec) {
+    buildRoContextPacket(packet, spec);
+    verifySdkCode(BARE_SVC_SEND_OFFSET, BARE_SVC_SEND_BYTES);
+    const transport = Number(call_rop(sdkBase() + BigInt(BARE_SVC_SEND_OFFSET),
+                                      packet, 0x1000n, BigInt(domainHandle))) >>> 0;
+    const words = [];
+    for (let i = 0; i < 16; i++) {
+        words.push(Number(read32(packet + BigInt(i * 4))) >>> 0);
+    }
+
+    if (transport !== 0) {
+        return {transport, result: -1, added: 0, size: 0, words};
+    }
+
+    for (let i = 0; i < 15; i++) {
+        if (words[i] !== 0x4F434653) {
+            continue;
+        }
+
+        // CmifOutHeader is {magic, version, result, token}: result at i+2 and
+        // response data / domain object ids start at i+4 (16-byte header).
+        const added = (i + 4 < 16) ? words[i + 4] : 0;
+        const hasU64Size = i + 5 < 16;
+        return {
+            transport: 0,
+            result: words[i + 2] >>> 0,
+            added: (added > 0 && added <= 0x4000) ? added : 0,
+            size: hasU64Size ? Number(read64(packet + BigInt((i + 4) * 4))) : 0,
+            words
+        };
+    }
+
+    return {transport: 0, result: -1, added: 0, size: 0, words};
+}
+
+function requireRoContext(reply, label, wantObject) {
+    const badObject = wantObject && (reply.added < 1 || reply.added > 0x4000);
+
+    if (reply.transport !== 0 || reply.result !== 0 || badObject) {
+        throw new Error(label + " failed: transport=0x" +
+            reply.transport.toString(16) + " result=0x" +
+            Number(reply.result).toString(16) + " added=0x" +
+            reply.added.toString(16) + " words=[" + hexWords(reply.words) + "]");
+    }
+}
+
+// Read the running firmware's genuine RO NPDM (/main.npdm of RO_TITLE) live
+// from RO CodeFS via domain-routed WithContext requests on the FS domain
+// session. Follow-ups route by domain object id (never the server handle value
+// in reply payloads, which is invalid in our process). No preset policy hex.
+export async function readLiveRoPolicy(input) {
+    const domainHandle = Number(input.domainSession && input.domainSession.handle) || 0;
+
+    if (!domainHandle) {
+        throw new Error("no domain session handle for live RO policy");
+    }
+
+    const target = await findLoaderRoot(input);
+    const table = Number(input.domainLayout.table);
+    const ownId = Number(input.domainSession.rootObj);
+    const ownEntry = table + (ownId - 1) * 0x30;
+
+    if (!ownId || !Number.isSafeInteger(ownEntry)) {
+        throw new Error("invalid own domain root entry for live RO policy");
+    }
+
+    const packet = allocPage(0x2000);
+    const infoBuf = allocPage(0x2000);
+    const pathBuf = allocPage(0x1000);
+    const dataBuf = allocPage(0x8000);
+    writeStr(pathBuf, "/main.npdm");
+
+    // Context header word 1 must be an object id in THIS session's domain.
+    // Point our own root slot at Loader root's {object, domain} pair only for
+    // the single code-open send, then restore immediately (mirrors the
+    // hardware-verified Run-69 WithContext code-open).
+    const ownEntryBytes = await input.readFsMemory(ownEntry, 0x30,
+                                                   "policy borrow own");
+    const ownPair = ownEntryBytes.slice(0x20, 0x30);
+    const targetEntryBytes = await input.readFsMemory(Number(target.entry), 0x30,
+                                                      "policy borrow target");
+    const targetPair = targetEntryBytes.slice(0x20, 0x30);
+
+    let codeOpen;
+    await input.compareWriteFsMemory(ownEntry + 0x20, ownPair, targetPair,
+                                     "policy loader borrow");
+    try {
+        codeOpen = sendRoContext(domainHandle, packet, {
+            object: ownId,
+            cmd: 0,
+            rawWords: 16,
+            b: [{addr: infoBuf, size: 0x1a4, attr: 0}],
+            input: [1, 3, 0, 0, 0, 0, 0, 0].concat(u64BytesArray(RO_TITLE))
+        });
+    } finally {
+        await input.compareWriteFsMemory(ownEntry + 0x20, targetPair, ownPair,
+                                         "policy borrow restore");
+    }
+    requireRoContext(codeOpen, "WithContext OpenCodeFileSystem", true);
+
+    const codeObject = codeOpen.added;
+    await stage("DONOR: live codefs added=0x" + codeObject.toString(16) +
+        " ownRoot=" + ownId);
+
+    const fileOpen = sendRoContext(domainHandle, packet, {
+        object: codeObject,
+        cmd: 8,
+        x: [{addr: pathBuf, size: 0x301}],
+        input: [1, 0, 0, 0]
+    });
+    requireRoContext(fileOpen, "WithContext OpenFile /main.npdm", true);
+
+    const fileObject = fileOpen.added;
+    const sizeReply = sendRoContext(domainHandle, packet, {
+        object: fileObject,
+        cmd: 4,
+        input: []
+    });
+    requireRoContext(sizeReply, "WithContext GetSize /main.npdm", false);
+    const size = sizeReply.size;
+
+    if (!Number.isSafeInteger(size) || size < 0x200 || size > 0x8000) {
+        throw new Error("live RO policy size out of range: " + size +
+            " words=[" + hexWords(sizeReply.words) + "]");
+    }
+
+    const readReply = sendRoContext(domainHandle, packet, {
+        object: fileObject,
+        cmd: 0,
+        token: 0x00280001,
+        input: u64BytesArray(0n).concat(u64BytesArray(0n), u64BytesArray(size)),
+        b: [{addr: dataBuf, size, attr: 1}]
+    });
+    requireRoContext(readReply, "WithContext Read /main.npdm", false);
+
+    await stage("DONOR: live policy read ok size=" + size);
+    return validateRoPolicy(read_bytes(dataBuf, size));
+}
+
+async function stageRoDonorPackage(input, sd, mainBytes = null) {
+    let main = mainBytes;
+
+    if (!main) {
+        const mainInfo = readSdFullCandidate(sd, RO_MAIN_PATHS,
+                                             SD_NSO_MAGIC, 0x1001);
+        main = mainInfo && mainInfo.bytes;
+    }
+
+    if (!main) {
+        throw new Error("SD card is missing kaihen/bin/ro/main");
+    }
+
+    const policy = await readLiveRoPolicy(input);
+    const packageBytes = buildRoDonorPackage(main, policy);
+    const io = {
+        exists: path => ipcGetEntryType(sd, path).error === 0,
+        readAll: path => readFileAll(sd, path).bytes,
+        ensureDir: path => ensureDir(sd, path),
+        removeFile: path => {
+            const result = ipcDeleteFile(sd, path);
+
+            if (result !== 0) {
+                throw new Error("DeleteFile " + path + " failed: 0x" +
+                    Number(result).toString(16));
+            }
+        },
+        writeNewFile: (path, bytes) => writeRoDonorFileNew(sd, path, bytes),
+        commit: () => {
+            const result = Number(ipcCommit(sd)) >>> 0;
+
+            if (result !== 0) {
+                throw new Error("RO donor package commit failed: 0x" +
+                    result.toString(16));
+            }
+        }
+    };
+    const result = ensureRoDonorCache(io, packageBytes);
+
+    await stage("DONOR: package cache=" + result.cache +
+        " size=" + packageBytes.length +
+        " policy=live/" + policy.length);
+
+    const packageHandle = openRoDonorPackage(input, DONOR_PACKAGE_FSPATH);
+
+    if (globalThis.__AUTOLOADER_DONOR) {
+        closeHandle(packageHandle);
+        return "OK policy=live/" + policy.length + " package=" +
+            packageBytes.length + " cache=" + result.cache + " donor=cached";
+    }
+
+    await captureDonor(input, packageHandle, "exefs");
+    return "OK policy=live/" + policy.length + " package=" +
+        packageBytes.length + " cache=" + result.cache + " medium=exefs";
 }
 
 function readFileBytes(handle, offset, size) {
@@ -4534,10 +4761,16 @@ async function bridgeCommand(line, input, fsSm, notifier, extraCommands = {}) {
     }
 
     if (verb === "donor") {
+        let sd = 0;
         try {
-            return await stageDonor(input);
+            sd = await openSdCard(input.domainSession);
+            return await stageRoDonorPackage(input, sd);
         } catch (error) {
             return "ERR " + (error && error.message ? error.message : error);
+        } finally {
+            if (sd) {
+                closeHandle(sd);
+            }
         }
     }
 
@@ -5201,30 +5434,31 @@ export async function setupFs(input) {
 export async function prepareKaihen(input) {
     try {
         const sd = await openSdCard(input.domainSession);
-        let handedOff = false;
         try {
-            const required = [
-                {label: "kaihen/bin/bootstrap.bin or kaihen/bootstrap.bin",
-                    candidates: BOOTSTRAP_PATHS, magic: null},
-                {label: "kaihen/bin/ro/main",
-                    candidates: ["/kaihen/bin/ro/main", "/kaihen/ro/main"],
-                    magic: SD_NSO_MAGIC},
-                {label: "kaihen/bin/hen/main",
-                    candidates: ["/kaihen/bin/hen/main"], magic: SD_NSO_MAGIC},
-                {label: "kaihen/bin/game/main",
-                    candidates: ["/kaihen/bin/game/main"], magic: SD_NSO_MAGIC}
-            ];
-            const found = {};
+            const bootstrapInfo = readSdFullCandidate(sd, BOOTSTRAP_PATHS,
+                                                      null, 4);
+            const roInfo = readSdFullCandidate(sd, RO_MAIN_PATHS,
+                                               SD_NSO_MAGIC, 0x1001);
+            const henInfo = readSdHeaderCandidate(sd,
+                                                  ["/kaihen/bin/hen/main"], SD_NSO_MAGIC, 4);
+            const gameInfo = readSdHeaderCandidate(sd,
+                                                   ["/kaihen/bin/game/main"], SD_NSO_MAGIC, 4);
             const missing = [];
 
-            for (const entry of required) {
-                const match = findSdFile(sd, entry.candidates, entry.magic);
+            if (!bootstrapInfo) {
+                missing.push("kaihen/bin/bootstrap.bin or kaihen/bootstrap.bin");
+            }
 
-                if (!match) {
-                    missing.push(entry.label);
-                } else {
-                    found[entry.label] = match;
-                }
+            if (!roInfo) {
+                missing.push("kaihen/bin/ro/main");
+            }
+
+            if (!henInfo) {
+                missing.push("kaihen/bin/hen/main");
+            }
+
+            if (!gameInfo) {
+                missing.push("kaihen/bin/game/main");
             }
 
             if (missing.length) {
@@ -5233,32 +5467,29 @@ export async function prepareKaihen(input) {
                     "; copy packages/sdcard/contents to the card root and insert it again");
             }
 
-            const bootstrapPath = found["kaihen/bin/bootstrap.bin or kaihen/bootstrap.bin"].path;
-
             await stage("KAIHEN PREP: required SD files are present");
 
             globalThis.__AUTOLOADER_HEN_FILES = {
-                bootstrap: readFileAll(sd, bootstrapPath).bytes,
-                hen: {length: fileSize(sd, "/kaihen/bin/hen/main")},
-                game: {length: fileSize(sd, "/kaihen/bin/game/main")}
+                bootstrap: bootstrapInfo.bytes,
+                hen: {length: henInfo.size},
+                game: {length: gameInfo.size}
             };
             await stage("KAIHEN PREP: cached bootstrap=" +
             globalThis.__AUTOLOADER_HEN_FILES.bootstrap.length +
             " hen=" + globalThis.__AUTOLOADER_HEN_FILES.hen.length +
             " game=" + globalThis.__AUTOLOADER_HEN_FILES.game.length);
 
-            await stage("KAIHEN PREP: SD check complete; staging the RO donor");
-            await stageDonor(input, sd);
+            await stage("KAIHEN PREP: SD check complete; preparing the RO donor");
+            // Commit save write-through before staging the donor so that a
+            // donor failure still satisfies retireEndpoint's precondition and
+            // retires cleanly instead of demanding a hard reboot.
             await commitSaveWriteThrough(input);
-            await captureDonor(input, sd);
-            handedOff = true;
+            await stageRoDonorPackage(input, sd, roInfo.bytes);
             await stage("DONOR: captured; kaiHEN preparation ready");
         } finally {
-            if (!handedOff) {
-                closeHandle(sd);
-            }
+            closeHandle(sd);
         }
-        return {sdChecked: true, donorOnSd: true, saveCommitted: true};
+        return {sdChecked: true, saveCommitted: true};
     } catch (error) {
         await stage("ERROR: " + (error && error.message ? error.message : error));
         throw error;

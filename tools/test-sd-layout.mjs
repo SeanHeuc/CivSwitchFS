@@ -37,7 +37,7 @@ async function withRoot(fn) {
 
 assert.equal(roData.FIRMWARE_VERSION, "23.0.1");
 assert.equal(roData.RO_TITLE, 0x0400000000000037n);
-assert.equal(roData.RO_POLICY_HEX.slice(0, 8), "4d455441");
+assert.equal("RO_POLICY_HEX" in roData, false);
 
 await withRoot(async root => {
     await write(root, "/kaihen/bin/bootstrap.bin", BIN);

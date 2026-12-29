@@ -18,5 +18,4 @@ export const CIV7_SDK_FROM_ROOT_VPTR =
     Number(selected.civ7SdkFromRootVptr);
 export const CIV7_SM_SERVICE_OFFSET =
     Number(selected.civ7SmServiceOffset);
-export const RO_POLICY_HEX = String(selected.roPolicyHex);
 export const RO_TITLE = BigInt(selected.roTitle);

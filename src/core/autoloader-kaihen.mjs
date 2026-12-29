@@ -463,6 +463,8 @@ export async function startBootstrap(fs, mapped, built) {
     fs.write64(resultOut, 0n);
     const traceEnabled = globalThis.__AUTOLOADER_BOOT_TRACE !== false &&
         globalThis.__KH_BOOT_TRACE !== false;
+    const liveTrace = globalThis.__AUTOLOADER_DEBUG__ === true ||
+        globalThis.__BOOT_TRACE_LIVE__ === true;
     const configuredTimeout = Number(globalThis.__AUTOLOADER_BOOT_TIMEOUT_MS);
     const waitMsTimeout = Number.isSafeInteger(configuredTimeout) && configuredTimeout > 0 ?
         configuredTimeout : 90000;
@@ -489,8 +491,11 @@ export async function startBootstrap(fs, mapped, built) {
             if (operation !== 0 && operation !== lastOperation) {
                 lastOperation = operation;
                 trace.push({ms: Date.now() - startedAt, operation});
-                await fs.stage("HEN: bootstrap " +
-                    (BOOTSTRAP_OPERATION_NAMES[operation] || "op" + operation));
+
+                if (liveTrace) {
+                    await fs.stage("HEN: bootstrap " +
+                        (BOOTSTRAP_OPERATION_NAMES[operation] || "op" + operation));
+                }
             }
         }
 
