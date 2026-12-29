@@ -2767,6 +2767,22 @@ function requireRoContext(reply, label, wantObject) {
     }
 }
 
+// Close a domain object (CloseVirtualHandle: domain header type = 2 with no
+// SFCI body, matching libnx cmifMakeCloseRequest). Best effort: a failed close
+// must never mask the read result or the primary error in finally.
+export function closeRoDomainObject(domainHandle, objectId, packet) {
+    if (!objectId) {
+        return;
+    }
+
+    try {
+        prepPacket(packet, 4, 8, []);
+        write32(packet + 0x10n, 2n);
+        write32(packet + 0x14n, BigInt(objectId));
+        sendIPC(domainHandle, packet);
+    } catch { /* best-effort cleanup */ }
+}
+
 // Read the running firmware's genuine RO NPDM (/main.npdm of RO_TITLE) live
 // from RO CodeFS via domain-routed WithContext requests on the FS domain
 // session. Follow-ups route by domain object id (never the server handle value
@@ -2804,60 +2820,71 @@ export async function readLiveRoPolicy(input) {
                                                       "policy borrow target");
     const targetPair = targetEntryBytes.slice(0x20, 0x30);
 
-    let codeOpen;
-    await input.compareWriteFsMemory(ownEntry + 0x20, ownPair, targetPair,
-                                     "policy loader borrow");
+    let codeObject = 0;
+    let fileObject = 0;
+
     try {
-        codeOpen = sendRoContext(domainHandle, packet, {
-            object: ownId,
-            cmd: 0,
-            rawWords: 16,
-            b: [{addr: infoBuf, size: 0x1a4, attr: 0}],
-            input: [1, 3, 0, 0, 0, 0, 0, 0].concat(u64BytesArray(RO_TITLE))
+        let codeOpen;
+        await input.compareWriteFsMemory(ownEntry + 0x20, ownPair, targetPair,
+                                         "policy loader borrow");
+        try {
+            codeOpen = sendRoContext(domainHandle, packet, {
+                object: ownId,
+                cmd: 0,
+                rawWords: 16,
+                b: [{addr: infoBuf, size: 0x1a4, attr: 0}],
+                input: [1, 3, 0, 0, 0, 0, 0, 0].concat(u64BytesArray(RO_TITLE))
+            });
+        } finally {
+            await input.compareWriteFsMemory(ownEntry + 0x20, targetPair, ownPair,
+                                             "policy borrow restore");
+        }
+        codeObject = codeOpen.added;
+        requireRoContext(codeOpen, "WithContext OpenCodeFileSystem", true);
+
+        await stage("DONOR: live codefs added=0x" + codeObject.toString(16) +
+            " ownRoot=" + ownId);
+
+        const fileOpen = sendRoContext(domainHandle, packet, {
+            object: codeObject,
+            cmd: 8,
+            x: [{addr: pathBuf, size: 0x301}],
+            input: [1, 0, 0, 0]
         });
+        fileObject = fileOpen.added;
+        requireRoContext(fileOpen, "WithContext OpenFile /main.npdm", true);
+
+        const sizeReply = sendRoContext(domainHandle, packet, {
+            object: fileObject,
+            cmd: 4,
+            input: []
+        });
+        requireRoContext(sizeReply, "WithContext GetSize /main.npdm", false);
+        const size = sizeReply.size;
+
+        if (!Number.isSafeInteger(size) || size < 0x200 || size > 0x8000) {
+            throw new Error("live RO policy size out of range: " + size +
+                " words=[" + hexWords(sizeReply.words) + "]");
+        }
+
+        const readReply = sendRoContext(domainHandle, packet, {
+            object: fileObject,
+            cmd: 0,
+            token: 0x00280001,
+            input: u64BytesArray(0n).concat(u64BytesArray(0n),
+                                            u64BytesArray(size)),
+            b: [{addr: dataBuf, size, attr: 1}]
+        });
+        requireRoContext(readReply, "WithContext Read /main.npdm", false);
+
+        await stage("DONOR: live policy read ok size=" + size);
+        return validateRoPolicy(read_bytes(dataBuf, size));
     } finally {
-        await input.compareWriteFsMemory(ownEntry + 0x20, targetPair, ownPair,
-                                         "policy borrow restore");
+        // Release only the two domain object ids we added; never touch ownId
+        // (domainSession root) and never close handle values from the reply.
+        closeRoDomainObject(domainHandle, fileObject, packet);
+        closeRoDomainObject(domainHandle, codeObject, packet);
     }
-    requireRoContext(codeOpen, "WithContext OpenCodeFileSystem", true);
-
-    const codeObject = codeOpen.added;
-    await stage("DONOR: live codefs added=0x" + codeObject.toString(16) +
-        " ownRoot=" + ownId);
-
-    const fileOpen = sendRoContext(domainHandle, packet, {
-        object: codeObject,
-        cmd: 8,
-        x: [{addr: pathBuf, size: 0x301}],
-        input: [1, 0, 0, 0]
-    });
-    requireRoContext(fileOpen, "WithContext OpenFile /main.npdm", true);
-
-    const fileObject = fileOpen.added;
-    const sizeReply = sendRoContext(domainHandle, packet, {
-        object: fileObject,
-        cmd: 4,
-        input: []
-    });
-    requireRoContext(sizeReply, "WithContext GetSize /main.npdm", false);
-    const size = sizeReply.size;
-
-    if (!Number.isSafeInteger(size) || size < 0x200 || size > 0x8000) {
-        throw new Error("live RO policy size out of range: " + size +
-            " words=[" + hexWords(sizeReply.words) + "]");
-    }
-
-    const readReply = sendRoContext(domainHandle, packet, {
-        object: fileObject,
-        cmd: 0,
-        token: 0x00280001,
-        input: u64BytesArray(0n).concat(u64BytesArray(0n), u64BytesArray(size)),
-        b: [{addr: dataBuf, size, attr: 1}]
-    });
-    requireRoContext(readReply, "WithContext Read /main.npdm", false);
-
-    await stage("DONOR: live policy read ok size=" + size);
-    return validateRoPolicy(read_bytes(dataBuf, size));
 }
 
 async function stageRoDonorPackage(input, sd, mainBytes = null) {
