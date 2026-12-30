@@ -25,8 +25,9 @@ import {
 } from "./autoloader-ro-data.mjs";
 
 const DEV_MODE = () => globalThis.__AUTOLOADER_DEV__ === true;
-// kaiHEN releases differ: our fork puts the bootstrap at kaihen/bin/bootstrap.bin,
-// the upstream layout at kaihen/bootstrap.bin. Try the bin/ path first.
+// Canonical SD bootstrap path: /kaihen/bin/bootstrap.bin. The legacy
+// /kaihen/bootstrap.bin fallback is kept for older packages for now and will
+// be removed in a future version.
 const BOOTSTRAP_PATHS = ["/kaihen/bin/bootstrap.bin", "/kaihen/bootstrap.bin"];
 const RO_MAIN_PATHS = ["/kaihen/bin/ro/main", "/kaihen/ro/main"];
 const PROD_PREFIXES = [
