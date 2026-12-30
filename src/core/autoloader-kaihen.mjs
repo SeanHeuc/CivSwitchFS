@@ -441,6 +441,25 @@ export async function buildBootstrapArgs(fs, mapped) {
     return {args, fsRoot, loaderRoot, fsProcess, serverCopy};
 }
 
+function readBootstrapProgressSafe(fs, built) {
+    const r32 = offset => {
+        try {
+            return Number(fs.read32(built.args + BigInt(offset))) >>> 0;
+        } catch {
+            return -1;
+        }
+    };
+    const r64 = offset => {
+        try {
+            return String(fs.read64(built.args + BigInt(offset)));
+        } catch {
+            return "?";
+        }
+    };
+    return {operation: r32(408), result: r32(412), pid: r64(416),
+        gate: r32(424), channel: r32(428)};
+}
+
 export async function startBootstrap(fs, mapped, built) {
     await verifyPthreadCode(fs);
     const threadOut = fs.allocPage(0x20);
@@ -458,6 +477,7 @@ export async function startBootstrap(fs, mapped, built) {
             " thread=0x" + thread.toString(16));
     }
 
+    globalThis.__AUTOLOADER_BOOT_THREAD_LIVE__ = true;
     const waitable = thread - 7;
     const resultOut = fs.allocPage(0x20);
     fs.write64(resultOut, 0n);
@@ -467,7 +487,7 @@ export async function startBootstrap(fs, mapped, built) {
         globalThis.__BOOT_TRACE_LIVE__ === true;
     const configuredTimeout = Number(globalThis.__AUTOLOADER_BOOT_TIMEOUT_MS);
     const waitMsTimeout = Number.isSafeInteger(configuredTimeout) && configuredTimeout > 0 ?
-        configuredTimeout : 90000;
+        configuredTimeout : 20000;
     const startedAt = Date.now();
     const deadline = startedAt + waitMsTimeout;
     const trace = [];
@@ -504,8 +524,29 @@ export async function startBootstrap(fs, mapped, built) {
         }
 
         if (Date.now() >= deadline) {
+            const elapsed = Date.now() - startedAt;
+            const snap = readBootstrapProgressSafe(fs, built);
+            const opNum = snap.operation > 0 ? snap.operation : lastOperation;
+            const opName = BOOTSTRAP_OPERATION_NAMES[opNum] || "none";
+            const traceText = trace.length
+                ? formatBootstrapTrace(trace, elapsed)
+                : "no steps recorded";
+
+            // Always report this on timeout in normal mode too: otherwise a
+            // hung native thread leaves zero evidence of where it stopped.
+            try {
+                await fs.stage("HEN: BOOT-TRACE timeout (" + elapsed + "ms): " +
+                    traceText);
+                await fs.stage("HEN: timeout op=" + opNum + "(" + opName +
+                    ") result=0x" + (snap.result >>> 0).toString(16) +
+                    " pid=" + snap.pid + " gate=0x" +
+                    (snap.gate >>> 0).toString(16) + " channel=0x" +
+                    (snap.channel >>> 0).toString(16));
+            } catch { /* diagnostics must not hide the timeout */ }
+
             throw new Error("bootstrap thread did not exit in time (" +
-                waitMsTimeout + "ms)");
+                waitMsTimeout + "ms) at op=" + opNum + "(" + opName +
+                ") result=0x" + (snap.result >>> 0).toString(16));
         }
 
         await fs.waitMs(10);
@@ -536,6 +577,9 @@ export async function startBootstrap(fs, mapped, built) {
     if (join) {
         throw new Error("pthread_join failed 0x" + join.toString(16));
     }
+
+    // Thread exited and was joined: it can no longer touch handles/state.
+    globalThis.__AUTOLOADER_BOOT_THREAD_LIVE__ = false;
 
     await unloadBootstrap(fs, mapped);
 

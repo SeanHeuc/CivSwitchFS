@@ -13,6 +13,10 @@ import {
     closeAutoloaderHandles
 } from "./autoloader-fs.mjs";
 import {createKaihen} from "./autoloader-kaihen.mjs";
+import {
+    classifyKaihenFailure,
+    recoverySummaryLine
+} from "./autoloader-diag.mjs";
 import {emitError, emitInfo, emitOk} from "./logger.mjs";
 
 const CONFIG = {
@@ -40,26 +44,32 @@ export async function run() {
     let fs = null;
     let prepared = false;
     let success = false;
+    let phase = "fs";
+    let failure = null;
 
     try {
         input = await openFsKaihenInput();
         fs = await runFs(input);
         const kaihen = createKaihen(fs);
 
+        phase = "prepare";
         try {
             await kaihen.prepare();
             prepared = true;
         } catch (error) {
+            failure = {phase: "prepare", message: errorText(error)};
             await emitError("AUTOLOADER: kaiHEN prepare failed: " + errorText(error));
         }
 
         if (prepared && CONFIG.modules.includes("kaihen") &&
             CONFIG.kaihenAuto && !dev) {
+            phase = "boot";
             try {
                 await kaihen.boot();
                 await emitOk("AUTOLOADER: HEN: boot sequence complete");
                 success = true;
             } catch (error) {
+                failure = {phase: "boot", message: errorText(error)};
                 await emitError("AUTOLOADER: HEN: auto failed: " + errorText(error));
             }
         } else if (dev) {
@@ -69,24 +79,65 @@ export async function run() {
             await fs.keepAlive(kaihen.commands());
         }
     } catch (error) {
+        failure = {phase, message: errorText(error)};
         await emitError("AUTOLOADER: ERROR: " + errorText(error));
     }
 
     if (!success) {
-        if (input && input.endpoint) {
+        // If the native bootstrap pthread never exited/joined, it may still be
+        // using FS/domain/donor handles and memory right now. Freeze instead
+        // of parking, invalidating, or closing handles under it; recovery is a
+        // full power off either way.
+        const threadLive = globalThis.__AUTOLOADER_BOOT_THREAD_LIVE__ === true;
+        let retired = null;
+
+        if (!threadLive && input && input.endpoint) {
             try {
-                await retireFsKaihenEndpoint(input);
+                retired = await retireFsKaihenEndpoint(input);
             } catch (error) {
                 await emitError("AUTOLOADER: endpoint retirement failed: " +
                     errorText(error));
             }
         }
 
-        if (fs && typeof fs.disposeHandles === "function") {
-            fs.disposeHandles();
+        const info = classifyKaihenFailure(failure || {
+            phase,
+            message: "unknown failure"
+        });
+        const retiredSafe = Boolean(retired && retired.safe === true);
+        // Freeze handles whenever state is not cleanly retired; only release
+        // them on a confirmed clean retire.
+        const keepHandles = threadLive || !retiredSafe;
+        const diagLine = "AUTOLOADER: DIAG: phase=" + (failure ? failure.phase : phase) +
+            " kind=" + info.category +
+            " saveCommitted=" + (input && input.saveCommitted === true) +
+            " retireSafe=" + retiredSafe +
+            (threadLive ? " threadLive=true" : "");
+        await emitInfo(diagLine);
+
+        if (fs && typeof fs.failureContext === "function") {
+            try {
+                const sdContext = await fs.failureContext();
+
+                if (sdContext) {
+                    await emitInfo("AUTOLOADER: DIAG: SD " + sdContext);
+                }
+            } catch { /* best-effort SD context */ }
         }
 
-        await closeAutoloaderHandles();
+        if (info.kaihenIssue) {
+            await emitError("AUTOLOADER: LIKELY KAIHEN ISSUE - " + info.hint);
+        }
+
+        if (!keepHandles) {
+            if (fs && typeof fs.disposeHandles === "function") {
+                fs.disposeHandles();
+            }
+
+            await closeAutoloaderHandles();
+        }
+
+        await emitError(recoverySummaryLine(info, retiredSafe, threadLive));
         return false;
     }
 

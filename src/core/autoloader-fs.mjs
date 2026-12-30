@@ -14,6 +14,7 @@ import {
     buildRoDonorPackage,
     validateRoPolicy,
     ensureRoDonorCache,
+    fnv1a32Hex,
     DONOR_PACKAGE_FSPATH
 } from "./autoloader-donor.mjs";
 import {
@@ -2877,8 +2878,10 @@ export async function readLiveRoPolicy(input) {
         });
         requireRoContext(readReply, "WithContext Read /main.npdm", false);
 
-        await stage("DONOR: live policy read ok size=" + size);
-        return validateRoPolicy(read_bytes(dataBuf, size));
+        const policyRaw = read_bytes(dataBuf, size);
+        await stage("DONOR: live policy read ok size=" + size +
+            " fnv=" + fnv1a32Hex(policyRaw));
+        return validateRoPolicy(policyRaw);
     } finally {
         // Release only the two domain object ids we added; never touch ownId
         // (domainSession root) and never close handle values from the reply.
@@ -5460,6 +5463,10 @@ export async function setupFs(input) {
 
 export async function prepareKaihen(input) {
     try {
+        // Commit save write-through up front (before SD checks): a missing SD
+        // or wrong file layout then still retires cleanly instead of forcing
+        // a hard reboot on a pure user media error.
+        await commitSaveWriteThrough(input);
         const sd = await openSdCard(input.domainSession);
         try {
             const bootstrapInfo = readSdFullCandidate(sd, BOOTSTRAP_PATHS,
@@ -5504,13 +5511,10 @@ export async function prepareKaihen(input) {
             await stage("KAIHEN PREP: cached bootstrap=" +
             globalThis.__AUTOLOADER_HEN_FILES.bootstrap.length +
             " hen=" + globalThis.__AUTOLOADER_HEN_FILES.hen.length +
-            " game=" + globalThis.__AUTOLOADER_HEN_FILES.game.length);
+            " game=" + globalThis.__AUTOLOADER_HEN_FILES.game.length +
+            " roFnv=" + fnv1a32Hex(roInfo.bytes));
 
             await stage("KAIHEN PREP: SD check complete; preparing the RO donor");
-            // Commit save write-through before staging the donor so that a
-            // donor failure still satisfies retireEndpoint's precondition and
-            // retires cleanly instead of demanding a hard reboot.
-            await commitSaveWriteThrough(input);
             await stageRoDonorPackage(input, sd, roInfo.bytes);
             await stage("DONOR: captured; kaiHEN preparation ready");
         } finally {
@@ -5691,6 +5695,44 @@ export function createFsSession(input, ctx) {
             }
         },
         prepareKaihen: () => prepareKaihen(input),
+        // Compact SD context for failure reports (normal mode included):
+        // extra/stale plugins are a prime suspect when native bootstrap hangs
+        // in plugin-scan or package steps.
+        failureContext: async () => {
+            let sd = 0;
+            const listBrief = (handle, path) => {
+                const r = ipcListDirectory(handle, path, 3);
+
+                if (r.error !== 0) {
+                    return "absent/0x" + (Number(r.error) >>> 0).toString(16);
+                }
+
+                if (!r.entries.length) {
+                    return "[]";
+                }
+
+                const names = r.entries.slice(0, 6)
+                    .map(e => e.name + ":" + e.size).join(",");
+                return "[" + names +
+                    (r.entries.length > 6 ? ",+" + (r.entries.length - 6) : "") +
+                    "]";
+            };
+
+            try {
+                sd = await openSdCard(input.domainSession);
+                return "plugins=" + listBrief(sd, "/kaihen/plugins") +
+                    " cache=" + listBrief(sd, "/kaihen/cache");
+            } catch (error) {
+                return "SD list failed: " +
+                    String(error && error.message ? error.message : error);
+            } finally {
+                if (sd) {
+                    try {
+                        closeHandle(sd);
+                    } catch { /* best effort */ }
+                }
+            }
+        },
         disposeHandles: () => {
             const closeCached = value => {
                 const handle = value && typeof value === "object" ?

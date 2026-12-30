@@ -389,7 +389,7 @@ export async function retireEndpoint({endpoint, candidateHandle, saveCommitted,
     }
 
     if (!parked) {
-        await log("STATE IS UNSAFE - endpoint pointer not parked; clean exit will be skipped. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+        await log("STATE IS UNSAFE - endpoint pointer not parked");
         return {safe: false, parked, reason: "endpoint pointer not parked"};
     }
 
@@ -398,7 +398,7 @@ export async function retireEndpoint({endpoint, candidateHandle, saveCommitted,
     }
 
     if (!saveCommitted) {
-        await log("STATE IS UNSAFE - RETIRE SKIPPED: no confirmed save commit before the failure. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+        await log("STATE IS UNSAFE - no confirmed save commit");
         return {safe: false, parked, reason: "no confirmed save commit"};
     }
 
@@ -411,14 +411,14 @@ export async function retireEndpoint({endpoint, candidateHandle, saveCommitted,
 
         if (!baseline || readU64(baseline, 0) !== 0n ||
             readU64(baseline, 8) !== 0x4000n) {
-            await log("STATE IS UNSAFE - RETIRE SKIPPED: candidate offset 0 does not show the verified array head. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            await log("STATE IS UNSAFE - candidate array head mismatch");
             return {safe: false, parked, reason: "candidate offset 0 is not the alias head"};
         }
 
         const invalidated = ipcStorageInvalidate(candidate, 0, RETIRE_SPAN);
 
         if (!(invalidated && invalidated.error === 0)) {
-            await log("STATE IS UNSAFE - RETIRE SKIPPED: cache invalidate failed. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            await log("STATE IS UNSAFE - cache invalidate failed");
             return {safe: false, parked, reason: "cache invalidate failed"};
         }
 
@@ -428,7 +428,7 @@ export async function retireEndpoint({endpoint, candidateHandle, saveCommitted,
             ? readBuffer(probe, 16) : null;
 
         if (!after || bytesEqual(after, baseline)) {
-            await log("STATE IS UNSAFE - RETIRE SKIPPED: the candidate view did not change after the invalidate - the entry was not dropped. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            await log("STATE IS UNSAFE - cache entry did not drop on invalidate");
             return {safe: false, parked, reason: "candidate view did not change after invalidate"};
         }
 
@@ -438,14 +438,14 @@ export async function retireEndpoint({endpoint, candidateHandle, saveCommitted,
         const written = ipcStorageWrite(candidate, 0n, neutralizer, 16);
 
         if (!(written && written.transport === 0 && written.error === 0)) {
-            await log("STATE IS UNSAFE - RETIRE INCOMPLETE: the neutralising write failed. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            await log("STATE IS UNSAFE - neutralising write failed");
             return {safe: false, parked, reason: "neutralising write failed"};
         }
 
         const saveMount = openMount("save");
 
         if (!(saveMount && saveMount.handle)) {
-            await log("STATE IS UNSAFE - RETIRE INCOMPLETE: could not clone the save mount for the commit. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            await log("STATE IS UNSAFE - save mount clone failed");
             return {safe: false, parked, reason: "save mount clone failed"};
         }
 
@@ -459,16 +459,15 @@ export async function retireEndpoint({endpoint, candidateHandle, saveCommitted,
         }
 
         if (commitResult !== 0) {
-            await log("STATE IS UNSAFE - RETIRE INCOMPLETE: the save commit failed. Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+            await log("STATE IS UNSAFE - save commit failed");
             return {safe: false, parked, reason: "save commit failed"};
         }
 
         await log("RETIRE: drop confirmed, alias neutralised + save commit");
         return {safe: true, parked, reason: "drop confirmed"};
     } catch (error) {
-        await log("STATE IS UNSAFE - RETIRE FAILED: " +
-            String(error?.message || error) +
-            ". Do not close the game or reboot normally; hard reboot now (hold Power for 15 seconds).");
+        await log("STATE IS UNSAFE - retire error: " +
+            String(error?.message || error).slice(0, 96));
         return {safe: false, parked, reason: "retire threw: " + String(error?.message || error)};
     }
 }

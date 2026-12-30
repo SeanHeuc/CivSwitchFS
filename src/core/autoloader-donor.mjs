@@ -32,6 +32,18 @@ function writeU64(bytes, offset, value) {
     }
 }
 
+// FNV-1a 32-bit fingerprint for quick support checks (e.g. SD ro/main or
+// live policy identity) without logging or transferring file bytes.
+export function fnv1a32Hex(bytes, maxBytes = 0) {
+    const limit = maxBytes > 0 ? Math.min(bytes.length, maxBytes) : bytes.length;
+    let h = 0x811c9dc5;
+    for (let i = 0; i < limit; i++) {
+        h ^= Number(bytes[i]) & 0xff;
+        h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return (h >>> 0).toString(16).padStart(8, "0");
+}
+
 export function sameBytes(left, right) {
     if (!left || !right || left.length !== right.length) {
         return false;
